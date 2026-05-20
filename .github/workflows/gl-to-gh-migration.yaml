@@ -49,6 +49,156 @@ env:
   AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
 
 jobs:
+
+# ------------------ 0) Getting Environment Ready ------------------
+  getting-env-ready:
+    name: getting-env-ready
+    runs-on: [self-hosted, GLMigration]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: getting-env-ready
+        shell: bash
+        run: |
+          echo "=============================="
+          echo "# 0) Getting Environment Ready"
+          echo "=============================="
+          set -euo pipefail
+
+          get_major_version() {
+            echo "$1" | sed -E 's/^v?([0-9]+).*/\1/'
+          }
+
+          echo "[INFO] Checking OS version..."
+          source /etc/os-release
+          echo "================================"
+          echo "OS: $PRETTY_NAME"
+          echo "================================"
+
+          if [[ "${ID:-}" != "ubuntu" ]]; then
+            echo "[ERROR] Ubuntu is required. Current OS: $PRETTY_NAME"
+            exit 1
+          fi
+
+          printf '\n'
+          echo "[INFO] Installing required base packages..."
+          sudo apt-get update -y
+          sudo apt-get install -y curl jq git ca-certificates gnupg lsb-release
+
+          printf '\n'
+          echo "[INFO] Installing Docker if not present..."
+          if ! command -v docker >/dev/null 2>&1; then
+            sudo apt-get install -y docker.io
+          fi
+
+          echo "[INFO] Ensuring Docker service is running..."
+          sudo systemctl enable docker
+          sudo systemctl start docker
+
+          echo "[INFO] Verifying Docker..."
+          docker --version
+
+          if ! docker ps >/dev/null 2>&1; then
+            echo "[ERROR] Docker is installed but current runner user cannot access Docker without sudo."
+            echo "[ERROR] Add the self-hosted runner user to the docker group before using this workflow."
+            exit 1
+          fi
+
+          printf '\n'
+          echo "[INFO] Installing / validating Node.js v20..."
+          NODE_INSTALL_REQUIRED="false"
+          if ! command -v node >/dev/null 2>&1; then
+            NODE_INSTALL_REQUIRED="true"
+          else
+            NODE_VERSION="$(node -v)"
+            NODE_MAJOR="$(get_major_version "$NODE_VERSION")"
+            if [[ "$NODE_MAJOR" -ne 20 ]]; then
+              NODE_INSTALL_REQUIRED="true"
+            fi
+          fi
+
+          if [[ "$NODE_INSTALL_REQUIRED" == "true" ]]; then
+            echo "[INFO] Installing Node.js 20.x..."
+            curl -fsSL https://deb.nodesource.com/setup_20.x | sudo -E bash -
+            sudo apt-get install -y nodejs
+          fi
+
+          echo "[INFO] Verifying Node.js..."
+          node -v
+          NODE_VERSION="$(node -v)"
+          NODE_MAJOR="$(get_major_version "$NODE_VERSION")"
+          [[ "$NODE_MAJOR" -eq 20 ]] || { echo "[ERROR] Node.js v20 is required. Found: $NODE_VERSION"; exit 1; }
+
+          printf '\n'
+          echo "[INFO] Validating npm v10+..."
+          if ! command -v npm >/dev/null 2>&1; then
+            echo "[ERROR] npm is not installed"
+            exit 1
+          fi
+
+          NPM_VERSION="$(npm -v)"
+          NPM_MAJOR="$(get_major_version "$NPM_VERSION")"
+          if [[ "$NPM_MAJOR" -lt 10 ]]; then
+            echo "[INFO] Upgrading npm to v10..."
+            sudo npm install -g npm@10
+            NPM_VERSION="$(npm -v)"
+            NPM_MAJOR="$(get_major_version "$NPM_VERSION")"
+          fi
+
+          echo "[INFO] Verifying npm..."
+          npm -v
+          [[ "$NPM_MAJOR" -ge 10 ]] || { echo "[ERROR] npm v10+ is required. Found: $NPM_VERSION"; exit 1; }
+
+          printf '\n'
+          echo "[INFO] Installing GitHub CLI if not present..."
+          if ! command -v gh >/dev/null 2>&1; then
+            sudo mkdir -p -m 755 /etc/apt/keyrings
+            curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg | \
+              sudo dd of=/etc/apt/keyrings/githubcli-archive-keyring.gpg
+            sudo chmod go+r /etc/apt/keyrings/githubcli-archive-keyring.gpg
+            echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" | \
+              sudo tee /etc/apt/sources.list.d/github-cli.list >/dev/null
+            sudo apt-get update -y
+            sudo apt-get install -y gh
+          fi
+
+          echo "[INFO] Verifying GitHub CLI..."
+          gh --version
+
+          printf '\n'
+          echo "[INFO] Installing GitHub CLI extensions..."
+          gh extension install https://github.com/mona-actions/gh-gitlab-stats || gh extension upgrade gh-gitlab-stats || true
+          gh extension install https://github.com/mona-actions/gh-migration-monitor || gh extension upgrade gh-migration-monitor || true
+          gh extension install https://github.com/github/gh-ado2gh || gh extension upgrade gh-ado2gh || true
+
+          echo "[INFO] Installed extensions:"
+          gh extension list
+
+          printf '\n'
+          echo "[INFO] Building gl-exporter Docker image if not present..."
+          if ! docker image inspect gl-exporter >/dev/null 2>&1; then
+            echo "[INFO] gl-exporter image not found. Building now..."
+            [ -d "./gl_exporter" ] || { echo "[ERROR] gl_exporter directory not found"; exit 1; }
+
+            docker build --no-cache=true -t gl-exporter ./gl_exporter
+
+            echo "[INFO] Verifying gl-exporter image..."
+            docker image inspect gl-exporter >/dev/null 2>&1 || {
+              echo "[ERROR] gl-exporter build failed"
+              exit 1
+            }
+          else
+            echo "[INFO] gl-exporter image already exists"
+          fi
+
+          printf '\n'
+          echo "[INFO] Checking disk space..."
+          df -h /
+
+          printf '\n'
+          echo "[INFO] Environment setup completed successfully."
+
   # ------------------ 1) Validate Prerequisites ------------------
   validate-prerequisites:
     name: validate-prerequisites
