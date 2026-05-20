@@ -203,6 +203,7 @@ jobs:
   validate-prerequisites:
     name: validate-prerequisites
     runs-on: [self-hosted, GLMigration]
+    needs: [getting-env-ready]
     steps:
       - name: Checkout
         uses: actions/checkout@v4
