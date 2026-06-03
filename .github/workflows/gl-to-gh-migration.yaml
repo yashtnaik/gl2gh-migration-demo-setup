@@ -20,22 +20,30 @@ on:
 # ------------------ Global Variables ------------------
 env:
   DEBIAN_FRONTEND: "noninteractive"
-  INVENTORY_FILE: ${{ inputs.INVENTORY_FILE }}
-  GITHUB_TYPE: ${{ inputs.GITHUB_TYPE }}
-  GH_PAT: ${{ secrets.GH_PAT }}
-  GH_TOKEN: ${{ secrets.GH_PAT }}
   CI_PROJECT_DIR: ${{ github.workspace }}
 
-  # Expected to be configured as GitHub Secrets/Variables in the repo/environment
-  SOURCE_GL_SERVER_URL: ${{ secrets.SOURCE_GL_SERVER_URL }}
+  # User inputs
+  INVENTORY_FILE: ${{ inputs.INVENTORY_FILE }}
+  GITHUB_TYPE: ${{ inputs.GITHUB_TYPE }}
+
+  # Variables
+  SOURCE_GL_SERVER_URL: ${{ vars.SOURCE_GL_SERVER_URL }}
+  GITLAB_USERNAME: ${{ vars.GITLAB_USERNAME }}
+  GH_HOST: ${{ vars.GH_HOST }}
+  STORAGE_TYPE: ${{ vars.STORAGE_TYPE }}
+  
+  ## If storage type is Azure or AWS
+  AZ_CONTAINER: ${{ vars.AZ_CONTAINER }}
+  AWS_BUCKET_NAME: ${{ vars.AWS_BUCKET_NAME }}
+  AWS_REGION: ${{ vars.AWS_REGION }}
+
+  # Secrets
   GITLAB_API_PRIVATE_TOKEN: ${{ secrets.GITLAB_API_PRIVATE_TOKEN }}
-  GITLAB_USERNAME: ${{ secrets.GITLAB_USERNAME }}
-  GH_HOST: ${{ secrets.GH_HOST }}
-  STORAGE_TYPE: ${{ secrets.STORAGE_TYPE }}
-  AZ_CONTAINER: ${{ secrets.AZ_CONTAINER }}
+  GH_PAT: ${{ secrets.GH_PAT }}
+  GH_TOKEN: ${{ secrets.GH_PAT }} # GH_PAT will be set as GH_TOKEN
+
+  ## If storage type is Azure or AWS
   AZURE_STORAGE_CONNECTION_STRING: ${{ secrets.AZURE_STORAGE_CONNECTION_STRING }}
-  AWS_BUCKET_NAME: ${{ secrets.AWS_BUCKET_NAME }}
-  AWS_REGION: ${{ secrets.AWS_REGION }}
   AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
   AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
 
@@ -449,7 +457,7 @@ jobs:
           export INVENTORY_FILE="${INVENTORY_FILE:-}"
           export GH_PAT="${GH_PAT:-}"
           export GH_TOKEN="${GH_TOKEN:-}"
-          export GITHUB_TYPE="$GITHUB_TYPE"
+          export GITHUB_TYPE="${GITHUB_TYPE:-}"
 
           chmod +x ./gl-migration-readiness-check.sh ./config.sh
           ./gl-migration-readiness-check.sh > gl-migration-readiness-check.out 2>&1 || {
@@ -530,9 +538,9 @@ jobs:
           export INVENTORY_FILE="${INVENTORY_FILE:-}"
           export GH_PAT="${GH_PAT:-}"
           export GH_TOKEN="${GH_TOKEN:-}"
-          export GITHUB_TYPE="$GITHUB_TYPE"
-          export GH_HOST="$GH_HOST"
-          export STORAGE_TYPE="$STORAGE_TYPE"
+          export GITHUB_TYPE="${GITHUB_TYPE:-}"
+          export GH_HOST="${GH_HOST:-}"
+          export STORAGE_TYPE="${STORAGE_TYPE:-}"
 
           chmod +x ./generate-gl-migration-archive.sh ./config.sh
           [[ -x "./generate-gl-migration-archive.sh" ]] || { echo "[ERROR] generate-gl-migration-archive.sh not executable"; exit 1; }
@@ -617,9 +625,9 @@ jobs:
           export INVENTORY_FILE="${INVENTORY_FILE:-}"
           export GH_PAT="${GH_PAT:-}"
           export GH_TOKEN="${GH_TOKEN:-}"
-          export GITHUB_TYPE="$GITHUB_TYPE"
-          export GH_HOST="$GH_HOST"
-          export STORAGE_TYPE="$STORAGE_TYPE"
+          export GITHUB_TYPE="${GITHUB_TYPE:-}"
+          export GH_HOST="${GH_HOST:-}"
+          export STORAGE_TYPE="${STORAGE_TYPE:-}"
 
           # If storage type is selected as Azue or AWS, set required env
           export AZ_CONTAINER="${AZ_CONTAINER:-}"
@@ -715,9 +723,9 @@ jobs:
           export INVENTORY_FILE="${INVENTORY_FILE:-}"
           export GH_PAT="${GH_PAT:-}"
           export GH_TOKEN="${GH_TOKEN:-}"
-          export GITHUB_TYPE="$GITHUB_TYPE"
-          export GH_HOST="$GH_HOST"
-          export STORAGE_TYPE="$STORAGE_TYPE"
+          export GITHUB_TYPE="${GITHUB_TYPE:-}"
+          export GH_HOST="${GH_HOST:-}"
+          export STORAGE_TYPE="${STORAGE_TYPE:-}"
 
           # If storage type is selected as Azue or AWS, set required env
           export AZ_CONTAINER="${AZ_CONTAINER:-}"
