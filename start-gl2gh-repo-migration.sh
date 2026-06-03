@@ -4,52 +4,28 @@ set -euo pipefail
 # --- Config: set script base path and load env from config.sh ---
 SCRIPT_DIR="$(cd "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPT_DIR/config.sh"
+GITHUB_HOST="$GITHUB_HOST"
+
+if [[ -z "$GITHUB_HOST" ]]; then
+    echo "GITHUB_HOST is not set"
+    echo "Set GITHUB_HOST; export GITHUB_HOST=\"github.com\" for Non-DR (or) GITHUB_HOST=\"SUBDOMAIN.ghe.com\" for DR"
+    exit 1
+fi
 
 if [[ "$GITHUB_TYPE" == "GitHub" ]]; then
-  export GH_SERVER_URL="https://github.com"
-  export GH_API_URL="https://api.github.com"
-  UPLOAD_SCRIPT="$GITHUB_UPLOAD_SCRIPT"
+    GH_SERVER_URL="https://github.com"
+    GH_API_URL="https://api.github.com"
 
 elif [[ "$GITHUB_TYPE" == "GitHubDR" ]]; then
-  # GH_SERVER_URL is mandatory for DR as well
-  if [[ -z "$GH_SERVER_URL" ]] || [[ -z "$GH_API_URL" ]]; then
-    echo "Set GH_SERVER_URL and GH_API_URL using command:"
-    echo "export GH_SERVER_URL=https://<your-github-dr-host>"
-    echo "export GH_API_URL=https://api.<your-github-dr-host>"
-    exit 1
-  fi
-
-  if [[ -z "${STORAGE_TYPE:-}" ]]; then
-    echo "[ERROR] GITHUB_TYPE=GitHubDR requires STORAGE_TYPE (AZURE or AWS)"
-    exit 1
-  fi
-
-  case "$STORAGE_TYPE" in
-    AZURE)
-      if [[ -z "${AZ_CONTAINER:-}" ]] || [[ -z "${AZURE_STORAGE_CONNECTION_STRING:-}" ]]; then
-        echo "[ERROR] STORAGE_TYPE=AZURE but AZ_CONTAINER or AZURE_STORAGE_CONNECTION_STRING is not set"
-        exit 1
-      fi
-      UPLOAD_SCRIPT="$AZURE_UPLOAD_SCRIPT"
-      ;;
-    AWS)
-      if [[ -z "${AWS_BUCKET_NAME:-}" ]]; then
-        echo "[ERROR] STORAGE_TYPE=AWS but AWS_BUCKET_NAME is not set"
-        exit 1
-      fi
-      UPLOAD_SCRIPT="$AWS_UPLOAD_SCRIPT"
-      ;;
-    *)
-      echo "[ERROR] Unsupported STORAGE_TYPE: $STORAGE_TYPE"
-      echo "[ERROR] Valid values: AZURE | AWS"
-      exit 1
-      ;;
-  esac
+    GH_SERVER_URL="https://${GITHUB_HOST}"
+    GH_API_URL="https://api.${GITHUB_HOST}"
 else
-  echo "[ERROR] Invalid GITHUB_TYPE: $GITHUB_TYPE"
-  echo "[ERROR] Valid values: GitHub | GitHubDR"
-  exit 1
+    echo "[ERROR] Invalid GITHUB_TYPE: $GITHUB_TYPE"
+    echo "[ERROR] Valid values: GitHub | GitHubDR"
+    exit 1
 fi
+
+export GH_SERVER_URL GH_API_URL
 
 RUN_TS="$(date +'%Y%m%d_%H%M%S')"
 LOG_FILE="${START_MIGRATION_LOG}_${RUN_TS}.log"
@@ -76,7 +52,6 @@ else
 fi
 
 # --- Outputs ---
-RUN_TS="$(date +'%Y%m%d_%H%M%S')"
 MIGRATION_OUTPUT_FILE="${ARTIFACTS_DIR}/migration-outputs_${RUN_TS}.csv"
 MIGRATION_FAILURE_FILE="${ARTIFACTS_DIR}/migration-failures_${RUN_TS}.csv"
 MIGRATION_ENVS_FILE="${ARTIFACTS_DIR}/migration-envs_${RUN_TS}.txt"
@@ -92,6 +67,41 @@ dequote() {
   field="${field%\"}"
   field="${field#\"}"
   echo "$field"
+}
+
+# Parse CSV file
+parse_csv_line() {
+    local line="$1"
+    local -a fields=()
+    local field=""
+    local in_quotes=false
+    local char
+    local i
+
+    for ((i=0; i<${#line}; i++)); do
+        char="${line:$i:1}"
+
+        if [[ "$char" == '"' ]]; then
+            if [[ "$in_quotes" == true ]]; then
+                if [[ "${line:$((i+1)):1}" == '"' ]]; then
+                    field+="$char"
+                    ((i++))
+                else
+                    in_quotes=false
+                fi
+            else
+                in_quotes=true
+            fi
+            elif [[ "$char" == ',' && "$in_quotes" == false ]]; then
+            fields+=("$field")
+            field=""
+        else
+            field+="$char"
+        fi
+    done
+
+    fields+=("$field")
+    printf '%s\n' "${fields[@]}"
 }
 
 # Append env details for a row
@@ -130,7 +140,8 @@ TOT=0; SKIP=0; OK=0; FAIL=0
 
 # --- Read header and compute indices ---
 header="$(head -n 1 "$UPLOADED_ARCHIVES" | tr -d '\r')"
-IFS=',' read -r -a cols <<< "$header"
+#IFS=',' read -r -a cols <<< "$header"
+readarray -t cols < <(parse_csv_line "$header")
 
 # --- Validate headers ---
 
@@ -189,7 +200,8 @@ process_rows() {
     line="$(echo "$raw" | tr -d '\r')"
     [[ -z "$line" ]] && continue
 
-    IFS=',' read -r -a flds <<< "$line"
+    #IFS=',' read -r -a flds <<< "$line"
+    readarray -t flds < <(parse_csv_line "$line")
 
     gitlab_group="$(dequote "${flds[$GL_GRP_IDX]:-}")"
     project="$(dequote "${flds[$GL_PRJ_IDX]:-}")"
@@ -308,7 +320,7 @@ print_summary() {
     done
   fi
   if [[ ${FAIL} -gt 0 ]]; then
-    echo "Failed			  :   ${FAIL}"
+    echo "Failed                    :   ${FAIL}"
     echo "See failures in: ${MIGRATION_FAILURE_FILE}"
   fi
   echo ""
@@ -322,3 +334,4 @@ print_summary() {
 # --- Run ---
 process_rows
 print_summary
+
