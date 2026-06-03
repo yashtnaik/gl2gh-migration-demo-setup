@@ -366,9 +366,10 @@ jobs:
           echo " - GITHUB_TYPE                = $GITHUB_TYPE"
           echo " - GH_HOST                    = $GH_HOST"
           echo " - STORAGE_TYPE               = $STORAGE_TYPE"
+
           if [[ "$STORAGE_TYPE" == "AZURE" ]]; then
             echo " - AZ_CONTAINER               = $AZ_CONTAINER"
-          elif [[ "$STORAGE_TYPE" == "AWS" ]]
+          elif [[ "$STORAGE_TYPE" == "AWS" ]]; then
             echo " - AWS_BUCKET_NAME            = $AWS_BUCKET_NAME"
             echo " - AWS_REGION                 = $AWS_REGION"
           fi
