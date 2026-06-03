@@ -110,8 +110,6 @@ jobs:
             ["jq"]="jq"
             ["git"]="git"
             ["docker"]="docker.io"
-            ["ca-certificates"]="ca-certificates"
-            ["gnupg"]="gnupg"
             ["lsb_release"]="lsb-release"
           )
 
