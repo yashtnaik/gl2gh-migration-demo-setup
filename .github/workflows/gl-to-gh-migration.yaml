@@ -891,7 +891,7 @@ jobs:
           echo "# To Monitor status of migration for GitHub Enterprise Cloud with Data Residency"
           echo "================================================================================"
           echo "Monitor migration progress manually using:"
-          echo "gh ado2gh wait-for-migration --migration-id <migration-id> --target-api-url $GH_API_URL"
+          echo "gh ado2gh wait-for-migration --migration-id <migration-id> --target-api-url https://api.SUBDOMAIN/ghe.com"
           printf ' \n'
 
           } | tee "$SUMMARY_FILE"
