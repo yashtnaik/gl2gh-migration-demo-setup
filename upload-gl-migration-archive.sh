@@ -4,52 +4,59 @@ set -euo pipefail
 # --- Config ---> # Set script base path and load env from config.sh.
 SCRIPT_DIR="$(cd "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPT_DIR/config.sh"
+GITHUB_HOST="$GITHUB_HOST"
+
+if [[ -z "$GITHUB_HOST" ]]; then
+    echo "GITHUB_HOST is not set"
+    echo "Set GITHUB_HOST; export GITHUB_HOST=\"github.com\" for Non-DR (or) GITHUB_HOST=\"SUBDOMAIN.ghe.com\" for DR"
+    exit 1
+fi
 
 if [[ "$GITHUB_TYPE" == "GitHub" ]]; then
-  export GH_SERVER_URL="https://github.com"
-  export GH_API_URL="https://api.github.com"
-  UPLOAD_SCRIPT="$GITHUB_UPLOAD_SCRIPT"
-
+    GH_SERVER_URL="https://github.com"
+    GH_API_URL="https://api.github.com"
+    
 elif [[ "$GITHUB_TYPE" == "GitHubDR" ]]; then
-  # GH_SERVER_URL is mandatory for DR as well
-  if [[ -z "$GH_SERVER_URL" ]] || [[ -z "$GH_API_URL" ]]; then
-    echo "Set GH_SERVER_URL and GH_API_URL using command:"
-    echo "export GH_SERVER_URL=https://<your-github-dr-host>"
-    echo "export GH_API_URL=https://api.<your-github-dr-host>"
-    exit 1
-  fi
-
-  if [[ -z "${STORAGE_TYPE:-}" ]]; then
-    echo "[ERROR] GITHUB_TYPE=GitHubDR requires STORAGE_TYPE (AZURE or AWS)"
-    exit 1
-  fi
-
-  case "$STORAGE_TYPE" in
-    AZURE)
-      if [[ -z "${AZ_CONTAINER:-}" ]] || [[ -z "${AZURE_STORAGE_CONNECTION_STRING:-}" ]]; then
-        echo "[ERROR] STORAGE_TYPE=AZURE but AZ_CONTAINER or AZURE_STORAGE_CONNECTION_STRING is not set"
-        exit 1
-      fi
-      UPLOAD_SCRIPT="$AZURE_UPLOAD_SCRIPT"
-      ;;
-    AWS)
-      if [[ -z "${AWS_BUCKET_NAME:-}" ]]; then
-        echo "[ERROR] STORAGE_TYPE=AWS but AWS_BUCKET_NAME is not set"
-        exit 1
-      fi
-      UPLOAD_SCRIPT="$AWS_UPLOAD_SCRIPT"
-      ;;
-    *)
-      echo "[ERROR] Unsupported STORAGE_TYPE: $STORAGE_TYPE"
-      echo "[ERROR] Valid values: AZURE | AWS"
-      exit 1
-      ;;
-  esac
+    GH_SERVER_URL="https://${GITHUB_HOST}"
+    GH_API_URL="https://api.${GITHUB_HOST}"
 else
-  echo "[ERROR] Invalid GITHUB_TYPE: $GITHUB_TYPE"
-  echo "[ERROR] Valid values: GitHub | GitHubDR"
-  exit 1
+    echo "[ERROR] Invalid GITHUB_TYPE: $GITHUB_TYPE"
+    echo "[ERROR] Valid values: GitHub | GitHubDR"
+    exit 1
 fi
+
+export GH_SERVER_URL GH_API_URL
+
+if [[ -z "${STORAGE_TYPE:-}" ]]; then
+    echo "[ERROR] Require STORAGE_TYPE (GITHUB or AZURE or AWS)"
+    exit 1
+fi
+
+case "$STORAGE_TYPE" in
+    GITHUB)
+        UPLOAD_SCRIPT="$GITHUB_UPLOAD_SCRIPT"
+    ;;
+    AZURE)
+        if [[ -z "${AZ_CONTAINER:-}" ]] || [[ -z "${AZURE_STORAGE_CONNECTION_STRING:-}" ]]; then
+            echo "[ERROR] STORAGE_TYPE=AZURE but AZ_CONTAINER or AZURE_STORAGE_CONNECTION_STRING is not set"
+            exit 1
+        fi
+        UPLOAD_SCRIPT="$AZURE_UPLOAD_SCRIPT"
+    ;;
+    AWS)
+        if [[ -z "${AWS_BUCKET_NAME:-}" ]]; then
+            echo "[ERROR] STORAGE_TYPE=AWS but AWS_BUCKET_NAME is not set"
+            exit 1
+        fi
+        UPLOAD_SCRIPT="$AWS_UPLOAD_SCRIPT"
+    ;;
+    *)
+        echo "[ERROR] Unsupported STORAGE_TYPE: $STORAGE_TYPE"
+        echo "[ERROR] Valid values: GITHUB | AZURE | AWS"
+        exit 1
+    ;;
+esac
+
 
 RUN_TS="$(date +"%Y%m%d_%H%M%S")"
 LOG_FILE="${UPLOAD_ARCHIVE_LOG}_${RUN_TS}.log"
@@ -62,37 +69,36 @@ exec > >(tee -a "$LOG_FILE") 2>&1
 mkdir -p "$ARTIFACTS_DIR"
 
 # --- Output list file ---> # Timestamp to make output filenames unique per run.
-RUN_TS="$(date +'%Y%m%d_%H%M%S')"
 PRESIGNED_CSV="$ARTIFACTS_DIR/presigned-urls_${RUN_TS}.csv"
 echo 'gitlab_group,gitlab_project,archive_file_path,archive_file_name,presigned_url,github_org,github_repo' > "$PRESIGNED_CSV"
 
 # --- Basic checks ---
 if [[ ! -s "$ARCHIVE_LIST" ]]; then
-  echo "[ERROR] Archive list missing/empty: $ARCHIVE_LIST"
-  exit 1
+echo "[ERROR] Archive list missing/empty: $ARCHIVE_LIST"
+exit 1
 else
-  echo "[INFO] Using Archive file: $ARCHIVE_LIST"
+echo "[INFO] Using Archive file: $ARCHIVE_LIST"
 fi
 
 if [[ ! -x "$UPLOAD_SCRIPT" ]]; then
-  echo "[ERROR] Upload script not found/executable: $UPLOAD_SCRIPT"
-  exit 1
+echo "[ERROR] Upload script not found/executable: $UPLOAD_SCRIPT"
+exit 1
 else
-  echo "[INFO] Using Upload script: $UPLOAD_SCRIPT"
+echo "[INFO] Using Upload script: $UPLOAD_SCRIPT"
 fi
 
 
 # strip .tar.gz from migration archive as expected by upload script
 derive_repo() {
-  local name="$1"; local outputname
-  outputname="$(basename -- "$name")"
-  outputname="${outputname%.tar.gz}"
-  echo "$outputname"
+local name="$1"; local outputname
+outputname="$(basename -- "$name")"
+outputname="${outputname%.tar.gz}"
+echo "$outputname"
 }
 
 # Extract pre-signed url from upload script output
 extract_url() {
-  awk -F 'Archive Upload URL[[:space:]]*:' '
+awk -F 'Archive Upload URL[[:space:]]*:' '
     BEGIN { IGNORECASE=1 }
     NF>1 {
       u=$2
@@ -114,9 +120,45 @@ dequote() {
   echo "$field"
 }
 
+# Parse CSV file
+parse_csv_line() {
+    local line="$1"
+    local -a fields=()
+    local field=""
+    local in_quotes=false
+    local char
+    local i
+
+    for ((i=0; i<${#line}; i++)); do
+        char="${line:$i:1}"
+
+        if [[ "$char" == '"' ]]; then
+            if [[ "$in_quotes" == true ]]; then
+                if [[ "${line:$((i+1)):1}" == '"' ]]; then
+                    field+="$char"
+                    ((i++))
+                else
+                    in_quotes=false
+                fi
+            else
+                in_quotes=true
+            fi
+            elif [[ "$char" == ',' && "$in_quotes" == false ]]; then
+            fields+=("$field")
+            field=""
+        else
+            field+="$char"
+        fi
+    done
+
+    fields+=("$field")
+    printf '%s\n' "${fields[@]}"
+}
+
 # --- Read csv file containing list of archive file and its path
 header="$(head -n 1 "$ARCHIVE_LIST" | tr -d '\r')"
-IFS=',' read -r -a cols <<< "$header"
+#IFS=',' read -r -a cols <<< "$header"
+readarray -t cols < <(parse_csv_line "$header")
 
 find_col() {
   # Finds the column index in 'cols[]' whose value exactly matches $1.
@@ -154,7 +196,8 @@ total=0; skipped=0; ok=0; fail=0
 # Iterate each row in archive csv file and run upload for migration archive
 while IFS= read -r raw; do
   line="$(echo "$raw" | tr -d '\r')"
-  IFS=',' read -r -a flds <<< "$line"
+  #IFS=',' read -r -a flds <<< "$line"
+  readarray -t flds < <(parse_csv_line "$line")
 
   ns="$(dequote "${flds[$GL_GRP_IDX]:-}")"
   pr="$(dequote "${flds[$GL_PRJ_IDX]:-}")"
@@ -164,7 +207,7 @@ while IFS= read -r raw; do
 
   total=$((total + 1))
 
-  [[ -z "$ns" || -z "$pr" || -z "$archive_path" || -z "$github_org" || -z "$github_repo"  ]] && skipped=$((skipped+1)) && echo "[WARN] Row: ${total} - Skipping due to missing headers: gitlab_group='${ns}' gitlab_project='${pr}' archive_path='${archive_path}' github_org='${github_org}' github_repo='${github_repo}'" && continue   # Skip rows that don’t have both Namespace and Project.
+  [[ -z "$ns" || -z "$pr" || -z "$archive_path" || -z "$github_org" || -z "$github_repo"  ]] && skipped=$((skipped+1)) && echo "[WARN] Row: ${total} - Skipping due to missing headers: gitlab_group='${ns}' gitlab_project='${pr}' archive_path='${archive_path}' github_org='${github_org}' github_repo='${github_repo}'" && continue   # Skip rows that don’t have both Namespace, Project, GitHub Org and GitHub repo
 
   if [[ ! -f "$archive_path" ]]; then
     echo "[ERROR] Missing: $archive_path"
@@ -184,8 +227,8 @@ while IFS= read -r raw; do
     touch "$GITHUB_ENV"
   fi
   export GITHUB_ENV
-  sudo cp "$archive_path" /  # Uload script expects the archive at /
 
+  export TARGET_ARCHIVE_PATH="$archive_path"
   # Running upload script
   script_status_check=0
   out="$("$UPLOAD_SCRIPT")" 2>&1 || script_status_check=$?
