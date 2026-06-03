@@ -4,11 +4,11 @@ set -euo pipefail
 # --- Config: set script base path and load env from config.sh ---
 SCRIPT_DIR="$(cd "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPT_DIR/config.sh"
-GITHUB_HOST="$GITHUB_HOST"
+GH_HOST="$GH_HOST"
 
-if [[ -z "$GITHUB_HOST" ]]; then
-    echo "GITHUB_HOST is not set"
-    echo "Set GITHUB_HOST; export GITHUB_HOST=\"github.com\" for Non-DR (or) GITHUB_HOST=\"SUBDOMAIN.ghe.com\" for DR"
+if [[ -z "$GH_HOST" ]]; then
+    echo "GH_HOST is not set"
+    echo "Set GH_HOST; export GH_HOST=\"github.com\" for Non-DR (or) GH_HOST=\"SUBDOMAIN.ghe.com\" for DR"
     exit 1
 fi
 
@@ -17,8 +17,8 @@ if [[ "$GITHUB_TYPE" == "GitHub" ]]; then
     GH_API_URL="https://api.github.com"
 
 elif [[ "$GITHUB_TYPE" == "GitHubDR" ]]; then
-    GH_SERVER_URL="https://${GITHUB_HOST}"
-    GH_API_URL="https://api.${GITHUB_HOST}"
+    GH_SERVER_URL="https://${GH_HOST}"
+    GH_API_URL="https://api.${GH_HOST}"
 else
     echo "[ERROR] Invalid GITHUB_TYPE: $GITHUB_TYPE"
     echo "[ERROR] Valid values: GitHub | GitHubDR"
