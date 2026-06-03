@@ -865,6 +865,8 @@ jobs:
             printf "Failures in uploading migration archives = %s\n" "$up_fail"
             printf "Failures in repository migration = %s\n" "$start_fail"
             printf "Check logs/*.log and output_files/*failures*.csv\n"
+            echo "No migrations started"
+            exit 1
           else
             echo "No failures detected in pipeline stages."
           fi
