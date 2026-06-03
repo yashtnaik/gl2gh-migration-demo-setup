@@ -50,7 +50,7 @@ upload_archive() {
         -H "Authorization: Bearer $gh_pat" \
         -H "Content-Type: application/octet-stream" \
         -T "${archive_file}" \
-    "https://uploads.${GITHUB_HOST}/organizations/${org_id}/gei/archive?name=${archive_file}")
+    "https://uploads.${GH_HOST}/organizations/${org_id}/gei/archive?name=${archive_file}")
     
     echo "Archive Upload Response: $response"
     
