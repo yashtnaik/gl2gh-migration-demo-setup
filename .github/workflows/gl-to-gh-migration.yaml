@@ -50,7 +50,7 @@ env:
 
 jobs:
 
-# ------------------ 0) Getting Environment Ready ------------------
+  # ------------------ 0) Getting Environment Ready ------------------
   getting-env-ready:
     name: getting-env-ready
     runs-on: [self-hosted, GLMigration]
@@ -72,6 +72,7 @@ jobs:
 
           echo "[INFO] Checking OS version..."
           source /etc/os-release
+
           echo "================================"
           echo "OS: $PRETTY_NAME"
           echo "================================"
@@ -81,108 +82,206 @@ jobs:
             exit 1
           fi
 
-          printf '\n'
-          echo "[INFO] Installing required base packages..."
-          sudo apt-get update -y
-          sudo apt-get install -y curl jq git ca-certificates gnupg lsb-release
+          # Check sudo access
+          HAS_SUDO="false"
 
-          printf '\n'
-          echo "[INFO] Installing Docker if not present..."
-          if ! command -v docker >/dev/null 2>&1; then
-            sudo apt-get install -y docker.io
+          if sudo -n true >/dev/null 2>&1; then
+            HAS_SUDO="true"
+            echo "[INFO] User has sudo access."
+          else
+            echo "[INFO] User does NOT have sudo access."
           fi
 
-          echo "[INFO] Ensuring Docker service is running..."
-          sudo systemctl enable docker
-          sudo systemctl start docker
+          # Track missing items and actions
+          declare -a MISSING_PACKAGES=()
+          declare -a ACTION_ITEMS=()
 
-          echo "[INFO] Verifying Docker..."
-          docker --version
+          # Validate generic required commands
+          printf '\n'
+          echo "[INFO] Validating required base packages..."
 
-          if ! docker ps >/dev/null 2>&1; then
-            echo "[ERROR] Docker is installed but current runner user cannot access Docker without sudo."
-            echo "[ERROR] Add the self-hosted runner user to the docker group before using this workflow."
-            exit 1
+          declare -A REQUIRED_COMMANDS=(
+            ["curl"]="curl"
+            ["jq"]="jq"
+            ["git"]="git"
+            ["docker"]="docker.io"
+            ["ca-certificates"]="ca-certificates"
+            ["gnupg"]="gnupg"
+            ["lsb_release"]="lsb-release"
+          )
+
+          for cmd in "${!REQUIRED_COMMANDS[@]}"; do
+            package="${REQUIRED_COMMANDS[$cmd]}"
+            if command -v "$cmd" >/dev/null 2>&1; then
+              echo "[INFO] $cmd is already installed."
+            else
+              echo "[WARN] $cmd is NOT installed."
+              MISSING_PACKAGES+=("$package")
+            fi
+          done
+
+          # Validate Docker access
+          printf '\n'
+          echo "[INFO] Validating Docker access..."
+
+          if command -v docker >/dev/null 2>&1; then
+            docker --version
+            if ! docker ps >/dev/null 2>&1; then
+              echo "[WARN] Docker installed but runner user lacks access."
+              ACTION_ITEMS+=("Add runner user to docker group")
+            else
+              echo "[INFO] Docker access verified."
+            fi
           fi
 
+          # Validate Node.js
           printf '\n'
-          echo "[INFO] Installing / validating Node.js v20..."
+          echo "[INFO] Validating Node.js v20..."
+
           NODE_INSTALL_REQUIRED="false"
+
           if ! command -v node >/dev/null 2>&1; then
+            echo "[WARN] Node.js is not installed."
             NODE_INSTALL_REQUIRED="true"
           else
             NODE_VERSION="$(node -v)"
             NODE_MAJOR="$(get_major_version "$NODE_VERSION")"
+            echo "[INFO] Node.js version detected: $NODE_VERSION"
             if [[ "$NODE_MAJOR" -ne 20 ]]; then
+              echo "[WARN] Node.js v20 is required."
               NODE_INSTALL_REQUIRED="true"
             fi
           fi
 
-          if [[ "$NODE_INSTALL_REQUIRED" == "true" ]]; then
-            echo "[INFO] Installing Node.js 20.x..."
-            curl -fsSL https://deb.nodesource.com/setup_20.x | sudo -E bash -
-            sudo apt-get install -y nodejs
-          fi
-
-          echo "[INFO] Verifying Node.js..."
-          node -v
-          NODE_VERSION="$(node -v)"
-          NODE_MAJOR="$(get_major_version "$NODE_VERSION")"
-          [[ "$NODE_MAJOR" -eq 20 ]] || { echo "[ERROR] Node.js v20 is required. Found: $NODE_VERSION"; exit 1; }
-
+          # Validate npm
           printf '\n'
           echo "[INFO] Validating npm v10+..."
+
+          NPM_INSTALL_REQUIRED="false"
+
           if ! command -v npm >/dev/null 2>&1; then
-            echo "[ERROR] npm is not installed"
+            echo "[WARN] npm is not installed."
+            NPM_INSTALL_REQUIRED="true"
+          else
+            NPM_VERSION="$(npm -v)"
+            NPM_MAJOR="$(get_major_version "$NPM_VERSION")"
+            echo "[INFO] npm version detected: $NPM_VERSION"
+            if [[ "$NPM_MAJOR" -lt 10 ]]; then
+              echo "[WARN] npm v10+ is required."
+              NPM_INSTALL_REQUIRED="true"
+            fi
+          fi
+
+          # Validate GitHub CLI
+          printf '\n'
+          echo "[INFO] Validating GitHub CLI..."
+
+          GH_INSTALL_REQUIRED="false"
+
+          if ! command -v gh >/dev/null 2>&1; then
+            echo "[WARN] GitHub CLI is not installed."
+            GH_INSTALL_REQUIRED="true"
+          else
+            echo "[INFO] GitHub CLI already installed."
+            gh --version
+          fi
+
+          # Install generic missing packages
+          if [[ "${#MISSING_PACKAGES[@]}" -gt 0 ]]; then
+            printf '\n'
+            echo "[INFO] Missing base packages detected:"
+            printf ' - %s\n' "${MISSING_PACKAGES[@]}"
+            if [[ "$HAS_SUDO" == "true" ]]; then
+              printf '\n'
+              echo "[INFO] Installing missing base packages..."
+              sudo apt-get update -y
+              sudo apt-get install -y "${MISSING_PACKAGES[@]}"
+            else
+              for pkg in "${MISSING_PACKAGES[@]}"; do
+                ACTION_ITEMS+=("Install package: $pkg")
+              done
+            fi
+          fi
+
+          # Install Node.js v20
+          if [[ "$NODE_INSTALL_REQUIRED" == "true" ]]; then
+            if [[ "$HAS_SUDO" == "true" ]]; then
+              printf '\n'
+              echo "[INFO] Installing Node.js 20.x..."
+              curl -fsSL https://deb.nodesource.com/setup_20.x | sudo -E bash -
+              sudo apt-get install -y nodejs
+            else
+              ACTION_ITEMS+=("Install Node.js v20")
+            fi
+          fi
+
+          # Install / Upgrade npm v10+
+          if [[ "$NPM_INSTALL_REQUIRED" == "true" ]]; then
+            if [[ "$HAS_SUDO" == "true" ]]; then
+              printf '\n'
+              echo "[INFO] Upgrading npm to v10..."
+              sudo npm install -g npm@10
+            else
+              ACTION_ITEMS+=("Install npm v10+")
+            fi
+          fi
+
+          # Install GitHub CLI
+          if [[ "$GH_INSTALL_REQUIRED" == "true" ]]; then
+            if [[ "$HAS_SUDO" == "true" ]]; then
+              printf '\n'
+              echo "[INFO] Installing GitHub CLI..."
+              sudo mkdir -p -m 755 /etc/apt/keyrings
+              curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg | \
+                sudo dd of=/etc/apt/keyrings/githubcli-archive-keyring.gpg
+              sudo chmod go+r /etc/apt/keyrings/githubcli-archive-keyring.gpg
+              echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" | \
+                sudo tee /etc/apt/sources.list.d/github-cli.list >/dev/null
+              sudo apt-get update -y
+              sudo apt-get install -y gh
+            else
+              ACTION_ITEMS+=("Install GitHub CLI (gh)")
+            fi
+          fi
+
+          # Final validation summary
+          if [[ "${#ACTION_ITEMS[@]}" -gt 0 && "$HAS_SUDO" != "true" ]]; then
+            printf '\n'
+            echo "======================================================"
+            echo "[ERROR] Runner prerequisite validation failed"
+            echo "======================================================"
+            echo "[ACTION REQUIRED] Please complete the following:"
+            printf ' - %s\n' "${ACTION_ITEMS[@]}"
             exit 1
           fi
 
-          NPM_VERSION="$(npm -v)"
-          NPM_MAJOR="$(get_major_version "$NPM_VERSION")"
-          if [[ "$NPM_MAJOR" -lt 10 ]]; then
-            echo "[INFO] Upgrading npm to v10..."
-            sudo npm install -g npm@10
-            NPM_VERSION="$(npm -v)"
-            NPM_MAJOR="$(get_major_version "$NPM_VERSION")"
-          fi
-
-          echo "[INFO] Verifying npm..."
-          npm -v
-          [[ "$NPM_MAJOR" -ge 10 ]] || { echo "[ERROR] npm v10+ is required. Found: $NPM_VERSION"; exit 1; }
-
+          # Final verification
           printf '\n'
-          echo "[INFO] Installing GitHub CLI if not present..."
-          if ! command -v gh >/dev/null 2>&1; then
-            sudo mkdir -p -m 755 /etc/apt/keyrings
-            curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg | \
-              sudo dd of=/etc/apt/keyrings/githubcli-archive-keyring.gpg
-            sudo chmod go+r /etc/apt/keyrings/githubcli-archive-keyring.gpg
-            echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" | \
-              sudo tee /etc/apt/sources.list.d/github-cli.list >/dev/null
-            sudo apt-get update -y
-            sudo apt-get install -y gh
-          fi
-
-          echo "[INFO] Verifying GitHub CLI..."
+          echo "[INFO] Final verification..."
+          docker --version
+          node -v
+          npm -v
           gh --version
 
+          # GitHub CLI extensions
           printf '\n'
           echo "[INFO] Installing GitHub CLI extensions..."
           gh extension install https://github.com/mona-actions/gh-gitlab-stats || gh extension upgrade gh-gitlab-stats || true
           gh extension install https://github.com/mona-actions/gh-migration-monitor || gh extension upgrade gh-migration-monitor || true
           gh extension install https://github.com/github/gh-ado2gh || gh extension upgrade gh-ado2gh || true
-
           echo "[INFO] Installed extensions:"
           gh extension list
 
+          # Build gl-exporter image
           printf '\n'
           echo "[INFO] Building gl-exporter Docker image if not present..."
           if ! docker image inspect gl-exporter >/dev/null 2>&1; then
             echo "[INFO] gl-exporter image not found. Building now..."
-            [ -d "./gl_exporter" ] || { echo "[ERROR] gl_exporter directory not found"; exit 1; }
-
+            [ -d "./gl_exporter" ] || {
+              echo "[ERROR] gl_exporter directory not found"
+              exit 1
+            }
             docker build --no-cache=true -t gl-exporter ./gl_exporter
-
             echo "[INFO] Verifying gl-exporter image..."
             docker image inspect gl-exporter >/dev/null 2>&1 || {
               echo "[ERROR] gl-exporter build failed"
@@ -192,12 +291,11 @@ jobs:
             echo "[INFO] gl-exporter image already exists"
           fi
 
+          # Disk check
           printf '\n'
           echo "[INFO] Checking disk space..."
           df -h /
-
           printf '\n'
-          echo "[INFO] Environment setup completed successfully."
 
   # ------------------ 1) Validate Prerequisites ------------------
   validate-prerequisites:
