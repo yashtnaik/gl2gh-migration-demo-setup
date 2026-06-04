@@ -219,10 +219,14 @@ jobs:
           printf '\n'
           echo "[INFO] Installing GitHub CLI extensions..."
 
-          echo "Login to Github"
+          # Unset GH_TOKEN before authenticating and installing GH extensions
           unset GH_TOKEN
+
+          # Authenticate to GH
+          echo "Login to Github"
           echo "$GH_PAT" | gh auth login --with-token --hostname $GH_HOST
-          
+
+          # Install Extensions
           gh extension install https://github.com/mona-actions/gh-gitlab-stats || gh extension upgrade gh-gitlab-stats || true
           gh extension install https://github.com/mona-actions/gh-migration-monitor || gh extension upgrade gh-migration-monitor || true
           gh extension install https://github.com/github/gh-ado2gh || gh extension upgrade gh-ado2gh || true
@@ -247,6 +251,9 @@ jobs:
           echo "[INFO] Installed GH extensions:"
           gh extension list
 
+          # Set GH_TOKEN again
+          GH_TOKEN: ${{ secrets.GH_PAT }} # GH_PAT will be set as GH_TOKEN
+          
           # Build gl-exporter image
           printf '\n'
           echo "[INFO] Building gl-exporter Docker image if not present..."
