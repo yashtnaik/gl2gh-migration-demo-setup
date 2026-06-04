@@ -97,7 +97,6 @@ jobs:
             ["jq"]="jq"
             ["git"]="git"
             ["docker"]="docker.io"
-            ["lsb_release"]="lsb-release"
             ["node"]="nodejs"
             ["npm"]="npm"
           )
@@ -218,13 +217,22 @@ jobs:
   
           # Verify GH extensions
           echo "[INFO] Verifying GitHub CLI extensions..."
-          gh extension list
-          gh extension list | grep -q "gh-gitlab-stats" || { echo "[ERROR] gh-gitlab-stats extension missing"; exit 1; }
-          gh extension list | grep -q "gh-migration-monitor" || { echo "[ERROR] gh-migration-monitor extension missing"; exit 1; }
-          gh extension list | grep -q "gh-ado2gh" || { echo "[ERROR] gh-ado2gh extension missing"; exit 1; }
-
+          EXTENSIONS="$(gh extension list)"
+          echo "$EXTENSIONS" | grep -q "gh-gitlab-stats" || {
+            echo "[ERROR] gh-gitlab-stats extension missing"
+            exit 1
+          }
+          echo "$EXTENSIONS" | grep -q "gh-migration-monitor" || {
+            echo "[ERROR] gh-migration-monitor extension missing"
+            exit 1
+          }
+          echo "$EXTENSIONS" | grep -q "ado2gh" || {
+            echo "[ERROR] gh-ado2gh extension missing"
+            exit 1
+          }
+          
           printf '\n'
-          echo "[INFO] Installed extensions:"
+          echo "[INFO] Installed GH extensions:"
           gh extension list
 
           # Build gl-exporter image
