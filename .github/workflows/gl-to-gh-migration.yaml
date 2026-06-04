@@ -220,6 +220,7 @@ jobs:
           echo "[INFO] Installing GitHub CLI extensions..."
 
           echo "Login to Github"
+          unset GH_TOKEN
           echo "$GH_PAT" | gh auth login --with-token --hostname $GH_HOST
           
           gh extension install https://github.com/mona-actions/gh-gitlab-stats || gh extension upgrade gh-gitlab-stats || true
