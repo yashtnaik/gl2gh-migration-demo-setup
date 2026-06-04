@@ -55,6 +55,14 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Cache node_modules
+        uses: actions/cache@v4
+        with:
+          path: node_modules/
+          key: ${{ runner.os }}-node_modules-${{ hashFiles('package-lock.json', 'package.json') }}
+          restore-keys: |
+            ${{ runner.os }}-node_modules-
+
       - name: getting-env-ready
         shell: bash
         run: |
@@ -356,6 +364,7 @@ jobs:
           test -f ./generate-gl-migration-archive.sh || { echo "[ERROR] generate-gl-migration-archive.sh not found"; exit 1; }
           test -f ./upload-gl-migration-archive.sh || { echo "[ERROR] upload-gl-migration-archive.sh not found"; exit 1; }
           test -f ./start-gl2gh-repo-migration.sh || { echo "[ERROR] start-gl2gh-repo-migration.sh not found"; exit 1; }
+          
           # Migration scripts folder required by config.sh + start script
           test -d ./migration_scripts || { echo "[ERROR] migration_scripts/ folder not found"; exit 1; }
           test -f ./migration_scripts/index.js || { echo "[ERROR] migration_scripts/index.js not found"; exit 1; }
