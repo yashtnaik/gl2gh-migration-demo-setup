@@ -513,6 +513,7 @@ jobs:
           chmod +x ./generate-gl-migration-archive.sh ./config.sh
           [[ -x "./generate-gl-migration-archive.sh" ]] || { echo "[ERROR] generate-gl-migration-archive.sh not executable"; exit 1; }
 
+          docker images -a
           echo "[INFO] Generating migration archives..."
           ./generate-gl-migration-archive.sh > generate-gl-migration-archive.out 2>&1 || {
             echo "[ERROR] Migration archive generation failed"; cat generate-gl-migration-archive.out; exit 1;
