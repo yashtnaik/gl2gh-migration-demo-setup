@@ -251,37 +251,6 @@ jobs:
           echo "[INFO] Installed GH extensions:"
           gh extension list
 
-          # Set GH_TOKEN again
-          export GH_TOKEN="${GH_PAT:-}"
-          
-          # Build gl-exporter image
-          printf '\n'
-          echo "[INFO] Building gl-exporter Docker image if not present..."
-
-          if ! docker image inspect gl-exporter >/dev/null 2>&1; then
-            echo "[INFO] gl-exporter image not found. Building now..."
-
-            [ -d "./gl_exporter" ] || {
-              echo "[ERROR] gl_exporter directory not found"
-              exit 1
-            }
-
-            docker build --no-cache=true -t gl-exporter ./gl_exporter
-
-            echo "[INFO] Verifying gl-exporter image..."
-
-            docker image inspect gl-exporter >/dev/null 2>&1 || {
-              echo "[ERROR] gl-exporter build failed"
-              exit 1
-            }
-          else
-            echo "[INFO] gl-exporter image already exists"
-          fi
-
-          # Docker image details
-          echo "Docker image details"
-          docker images | grep "gl-exporter"
-
           # Disk check
           printf '\n'
           echo "================================"
@@ -509,6 +478,34 @@ jobs:
           export GITHUB_TYPE="${GITHUB_TYPE:-}"
           export GH_HOST="${GH_HOST:-}"
           export STORAGE_TYPE="${STORAGE_TYPE:-}"
+
+          # Build gl-exporter image
+          printf '\n'
+          echo "[INFO] Building gl-exporter Docker image if not present..."
+
+          if ! docker image inspect gl-exporter >/dev/null 2>&1; then
+            echo "[INFO] gl-exporter image not found. Building now..."
+
+            [ -d "./gl_exporter" ] || {
+              echo "[ERROR] gl_exporter directory not found"
+              exit 1
+            }
+
+            docker build --no-cache=true -t gl-exporter ./gl_exporter
+
+            echo "[INFO] Verifying gl-exporter image..."
+
+            docker image inspect gl-exporter >/dev/null 2>&1 || {
+              echo "[ERROR] gl-exporter build failed"
+              exit 1
+            }
+          else
+            echo "[INFO] gl-exporter image already exists"
+          fi
+
+          # Docker image details
+          echo "Docker image details"
+          docker images | grep "gl-exporter"
 
           chmod +x ./generate-gl-migration-archive.sh ./config.sh
           [[ -x "./generate-gl-migration-archive.sh" ]] || { echo "[ERROR] generate-gl-migration-archive.sh not executable"; exit 1; }
