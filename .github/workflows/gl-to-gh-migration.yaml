@@ -12,7 +12,7 @@ on:
         type: string
         default: "GitHub"
       RUNNER_LABEL:
-        description: "Self-hosted runner label"
+        description: "Runner label"
         type: string
         default: "GLMigration"
 
