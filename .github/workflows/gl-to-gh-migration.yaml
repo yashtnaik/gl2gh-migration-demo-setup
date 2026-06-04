@@ -16,7 +16,6 @@ on:
         type: string
         default: "GLMigration"
 
-
 # ------------------ Global Variables ------------------
 env:
   DEBIAN_FRONTEND: "noninteractive"
@@ -219,6 +218,7 @@ jobs:
   
           # Verify GH extensions
           echo "[INFO] Verifying GitHub CLI extensions..."
+          gh extension list
           gh extension list | grep -q "gh-gitlab-stats" || { echo "[ERROR] gh-gitlab-stats extension missing"; exit 1; }
           gh extension list | grep -q "gh-migration-monitor" || { echo "[ERROR] gh-migration-monitor extension missing"; exit 1; }
           gh extension list | grep -q "gh-ado2gh" || { echo "[ERROR] gh-ado2gh extension missing"; exit 1; }
