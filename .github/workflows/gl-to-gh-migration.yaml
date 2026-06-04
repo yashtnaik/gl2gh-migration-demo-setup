@@ -278,6 +278,10 @@ jobs:
             echo "[INFO] gl-exporter image already exists"
           fi
 
+          # Docker image details
+          echo "Docker image details"
+          docker images | grep "gl-exporter"
+
           # Disk check
           printf '\n'
           echo "================================"
