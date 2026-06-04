@@ -21,8 +21,17 @@ fi
 
 source "$SCRIPT_DIR/config.sh"
 
+for cmd in jq curl tee mktemp awk tail head tr date dirname; do
+  if ! command -v "$cmd" >/dev/null 2>&1; then
+    echo "[ERROR] Required command not found: $cmd"
+    exit 1
+  fi
+done
+
+[[ -z "${LOG_DIR:-}" ]] && echo "[ERROR] LOG_DIR not set" && exit 1
+
 RUN_TS="$(date +"%Y%m%d_%H%M%S")"
-mkdir -p "$LOG_DIR"
+mkdir -p "$LOG_DIR" || { echo "[ERROR] Failed to create LOG_DIR: $LOG_DIR"; exit 1; }
 LOG_FILE="$LOG_DIR/migration_readiness_${RUN_TS}.log"
 
 # Save all stdout+stderr to logfile AND still show on terminal
@@ -32,9 +41,68 @@ exec > >(tee -a "$LOG_FILE") 2>&1
 # Basic validations
 # ------------------------------------------------------------
 [[ -z "${INVENTORY_FILE:-}" ]] && echo "[ERROR] INVENTORY_FILE not set" && exit 1
-[[ ! -s "$INVENTORY_FILE" ]] && echo "[ERROR] Inventory file missing or empty" && exit 1
+[[ ! -s "$INVENTORY_FILE" ]] && echo "[ERROR] Inventory file missing or empty: $INVENTORY_FILE" && exit 1
 [[ -z "${GITLAB_API_ENDPOINT:-}" ]] && echo "[ERROR] GITLAB_API_ENDPOINT not set" && exit 1
 [[ -z "${GITLAB_API_PRIVATE_TOKEN:-}" ]] && echo "[ERROR] GITLAB_API_PRIVATE_TOKEN not set" && exit 1
+
+GITLAB_API_ENDPOINT="${GITLAB_API_ENDPOINT%/}"
+
+trim() {
+  local s="${1-}"
+  s="${s#"${s%%[![:space:]]*}"}"
+  s="${s%"${s##*[![:space:]]}"}"
+  printf '%s' "$s"
+}
+
+parse_csv_line() {
+  local line="${1-}"
+  local i ch next field=""
+  local in_quotes=0
+
+  PARSED_CSV_FIELDS=()
+
+  for ((i=0; i<${#line}; i++)); do
+    ch="${line:i:1}"
+
+    if (( in_quotes )); then
+      if [[ "$ch" == '"' ]]; then
+        next="${line:i+1:1}"
+        if [[ "$next" == '"' ]]; then
+          field+='"'
+          ((i++))
+        else
+          in_quotes=0
+        fi
+      else
+        field+="$ch"
+      fi
+    else
+      case "$ch" in
+        '"')
+          in_quotes=1
+          ;;
+        ',')
+          PARSED_CSV_FIELDS+=("$field")
+          field=""
+          ;;
+        $'\r')
+          ;;
+        *)
+          field+="$ch"
+          ;;
+      esac
+    fi
+  done
+
+  if (( in_quotes )); then
+    return 1
+  fi
+
+  PARSED_CSV_FIELDS+=("$field")
+  return 0
+}
+
+SEP=$'\x1f'
 
 # ----------------------------
 # Helper: URL encode project path (namespace/project)
@@ -50,30 +118,37 @@ urlencode() {
 # ----------------------------
 curl_api() {
   local url="$1"
-  local out code rc
+  local tmpfile http_code rc body
+
+  tmpfile="$(mktemp)"
 
   set +e
-  out="$(curl -k -sS \
+  http_code="$(curl -k -sS \
+    --connect-timeout 10 \
+    --max-time 120 \
     -H "PRIVATE-TOKEN: $GITLAB_API_PRIVATE_TOKEN" \
     -H "Content-Type: application/json" \
-    "$url" -w "%{http_code}" 2>/dev/null)"
+    -o "$tmpfile" \
+    -w "%{http_code}" \
+    "$url" 2>/dev/null)"
   rc=$?
   set -e
 
+  if [[ -f "$tmpfile" ]]; then
+    body="$(cat "$tmpfile")"
+    rm -f "$tmpfile"
+  else
+    body=""
+  fi
+
   # Curl/network failure (no HTTP response)
-  if [[ $rc -ne 0 || -z "$out" ]]; then
+  if [[ $rc -ne 0 || -z "$http_code" ]]; then
     echo "[ERROR] GitLab REST API call failed: $url" >&2
     echo "FAILED|"
     return 0
   fi
 
-  # Extract HTTP code (last 3 chars)
-  code="${out: -3}"
-
-  # Extract response body (everything except last 3 chars)
-  out="${out::-3}"
-
-  echo "${code}|${out}"
+  echo "${http_code}|${body}"
 }
 
 # ----------------------------
@@ -93,6 +168,8 @@ curl_api_paged() {
   # -o tmpfile  => write response body to file
   # -w          => print HTTP status code to stdout
   http_code="$(curl -k -sS \
+    --connect-timeout 10 \
+    --max-time 120 \
     -H "PRIVATE-TOKEN: $GITLAB_API_PRIVATE_TOKEN" \
     -H "Content-Type: application/json" \
     -D "$headers" \
@@ -132,6 +209,7 @@ fetch_all_pages_json() {
   local page="1"
   local next_page=""
   local combined='[]'
+  local safety_counter=0
 
   while true; do
     local resp code body
@@ -154,11 +232,28 @@ fetch_all_pages_json() {
     fi
 
     # Append this page's results into the combined array
-    combined="$(jq -s '.[0] + .[1]' <(echo "$combined") <(echo "$body") 2>/dev/null || echo "$combined")"
+    if ! combined="$(jq -s '.[0] + .[1]' <(printf '%s' "$combined") <(printf '%s' "$body") 2>/dev/null)"; then
+      echo "[ERROR] Failed to merge paged API response for endpoint: $base_url" >&2
+      echo "FAILED"
+      return 0
+    fi
 
     # Stop pagination when X-Next-Page is empty (last page reached)
     if [[ -z "$next_page" ]]; then
       break
+    fi
+
+    if [[ "$next_page" == "$page" ]]; then
+      echo "[ERROR] Pagination did not advance for endpoint: $base_url" >&2
+      echo "FAILED"
+      return 0
+    fi
+
+    safety_counter=$((safety_counter + 1))
+    if [[ $safety_counter -gt 10000 ]]; then
+      echo "[ERROR] Pagination safety limit reached for endpoint: $base_url" >&2
+      echo "FAILED"
+      return 0
     fi
 
     page="$next_page"
@@ -171,7 +266,11 @@ fetch_all_pages_json() {
 # Read CSV header and find indexes for Namespace & Project
 # ----------------------------
 header="$(head -n 1 "$INVENTORY_FILE" | tr -d '\r')"
-IFS=',' read -r -a cols <<< "$header"
+if ! parse_csv_line "$header"; then
+  echo "[ERROR] Failed to parse CSV header"
+  exit 1
+fi
+cols=("${PARSED_CSV_FIELDS[@]}")
 
 # Find column index
 NS_IDX=""
@@ -179,7 +278,7 @@ PR_IDX=""
 
 for i in "${!cols[@]}"; do
   # Trim spaces and strip quotes (simple)
-  h="$(echo "${cols[$i]}" | xargs)"
+  h="$(trim "${cols[$i]}")"
   h="${h%\"}"; h="${h#\"}"
   [[ "$h" == "Namespace" ]] && NS_IDX="$i"
   [[ "$h" == "Project"   ]] && PR_IDX="$i"
@@ -211,13 +310,19 @@ echo
 # ----------------------------
 # Process each CSV row (skip header)
 # ----------------------------
-while IFS= read -r raw; do
-  line="$(echo "$raw" | tr -d '\r')"      # remove CR if Windows file
-  IFS=',' read -r -a flds <<< "$line"       # simple CSV split
+while IFS= read -r raw || [[ -n "$raw" ]]; do
+  line="$(printf '%s' "$raw" | tr -d '\r')"      # remove CR if Windows file
+  if ! parse_csv_line "$line"; then
+    skipped=$((skipped + 1))
+    total=$((total + 1))
+    echo "[WARN] Row: $total - Skipping due to invalid CSV format"
+    continue
+  fi
+  flds=("${PARSED_CSV_FIELDS[@]}")
 
   # Read namespace and project and clean them
-  ns="$(echo "${flds[$NS_IDX]:-}" | xargs)"
-  pr="$(echo "${flds[$PR_IDX]:-}" | xargs)"
+  ns="$(trim "${flds[$NS_IDX]:-}")"
+  pr="$(trim "${flds[$PR_IDX]:-}")"
   ns="${ns%\"}"; ns="${ns#\"}"
   pr="${pr%\"}"; pr="${pr#\"}"
 
@@ -247,7 +352,7 @@ while IFS= read -r raw; do
   fi
 
   # Use GitLab's path_with_namespace if possible; else fallback
-  proj_display="$(echo "$proj_body" | jq -r '.path_with_namespace // empty' 2>/dev/null || true)"
+  proj_display="$(printf '%s' "$proj_body" | jq -r '.path_with_namespace // empty' 2>/dev/null || true)"
   [[ -z "$proj_display" || "$proj_display" == "null" ]] && proj_display="$project_path"
 
   # ----------------------------
@@ -258,17 +363,19 @@ while IFS= read -r raw; do
 
   if [[ "$mr_body" == "FAILED" ]]; then
     mr_check_failed=true
-    echo "[ERROR] Failed to retrieve merge requests for '$project_path' (network/curl failure)"
+    echo "[ERROR] Failed to retrieve merge requests for '$project_path' (network/curl failure or invalid JSON response)"
   elif [[ "$mr_body" == HTTP_* ]]; then
     mr_check_failed=true
     echo "[ERROR] Failed to retrieve merge requests for '$project_path' (${mr_body/HTTP_/HTTP })"
   else
-    mr_count="$(echo "$mr_body" | jq 'length' 2>/dev/null || echo 0)"
-    if [[ "$mr_count" -gt 0 ]]; then
-      while IFS='|' read -r iid title state url; do
+    if ! mr_count="$(printf '%s' "$mr_body" | jq 'length' 2>/dev/null)"; then
+      mr_check_failed=true
+      echo "[ERROR] Failed to parse merge requests response for '$project_path'"
+    elif [[ "$mr_count" -gt 0 ]]; then
+      while IFS="$SEP" read -r iid title state url; do
         [[ -z "$iid" || "$iid" == "null" ]] && continue
-        active_mr_summary+=("$proj_display|!$iid|$state|$title|$url")
-      done < <(echo "$mr_body" | jq -r '.[]? | "\(.iid)|\(.title)|\(.state)|\(.web_url)"' 2>/dev/null)
+        active_mr_summary+=("$proj_display${SEP}!$iid${SEP}$state${SEP}$title${SEP}$url")
+      done < <(printf '%s' "$mr_body" | jq -r --arg sep "$SEP" '.[]? | "\(.iid)\($sep)\(.title)\($sep)\(.state)\($sep)\(.web_url)"' 2>/dev/null)
     fi
   fi
 
@@ -284,21 +391,35 @@ while IFS= read -r raw; do
   # If both failed -> mark failure
   if [[ "$run_body" == "FAILED" && "$pend_body" == "FAILED" ]]; then
     pipeline_check_failed=true
-    echo "[ERROR] Failed to retrieve pipelines for '$project_path' (network/curl failure)"
+    echo "[ERROR] Failed to retrieve pipelines for '$project_path' (network/curl failure or invalid JSON response)"
   else
     # If one failed or returned non-200, treat it as empty array to continue
-    [[ "$run_body"  == "FAILED" || "$run_body"  == HTTP_* ]] && run_body='[]'
-    [[ "$pend_body" == "FAILED" || "$pend_body" == HTTP_* ]] && pend_body='[]'
+    if [[ "$run_body" == "FAILED" || "$run_body" == HTTP_* ]]; then
+      pipeline_check_failed=true
+      run_body='[]'
+    fi
+    if [[ "$pend_body" == "FAILED" || "$pend_body" == HTTP_* ]]; then
+      pipeline_check_failed=true
+      pend_body='[]'
+    fi
 
     # Combine running + pending arrays
-    combined="$(jq -s '.[0] + .[1]' <(echo "$run_body") <(echo "$pend_body") 2>/dev/null || echo '[]')"
-    pcount="$(echo "$combined" | jq 'length' 2>/dev/null || echo 0)"
+    if ! combined="$(jq -s '.[0] + .[1]' <(printf '%s' "$run_body") <(printf '%s' "$pend_body") 2>/dev/null)"; then
+      pipeline_check_failed=true
+      echo "[ERROR] Failed to parse pipeline response for '$project_path'"
+      combined='[]'
+    fi
+    if ! pcount="$(printf '%s' "$combined" | jq 'length' 2>/dev/null)"; then
+      pipeline_check_failed=true
+      echo "[ERROR] Failed to count pipelines for '$project_path'"
+      pcount=0
+    fi
 
     if [[ "$pcount" -gt 0 ]]; then
-      while IFS='|' read -r id status ref url; do
+      while IFS="$SEP" read -r id status ref url; do
         [[ -z "$id" || "$id" == "null" ]] && continue
-        active_pipeline_summary+=("$proj_display|$id|$status|$url")
-      done < <(echo "$combined" | jq -r '.[]? | "\(.id)|\(.status)|\(.ref)|\(.web_url)"' 2>/dev/null)
+        active_pipeline_summary+=("$proj_display${SEP}$id${SEP}$status${SEP}$url")
+      done < <(printf '%s' "$combined" | jq -r --arg sep "$SEP" '.[]? | "\(.id)\($sep)\(.status)\($sep)\(.ref)\($sep)\(.web_url)"' 2>/dev/null)
     fi
   fi
 
@@ -319,7 +440,7 @@ if [[ "$mr_check_failed" != true ]]; then
   if [[ ${#active_mr_summary[@]} -gt 0 ]]; then
     echo -e "\033[33m[WARNING] Detected Open Merge Request(s):\033[0m"
     for entry in "${active_mr_summary[@]}"; do
-      IFS='|' read -r project mrid state title url <<< "$entry"
+      IFS="$SEP" read -r project mrid state title url <<< "$entry"
       echo "Project: $project | Title: $title | State: $state"
       echo "MR URL: $url"
       echo ""
@@ -338,7 +459,7 @@ if [[ "$pipeline_check_failed" != true ]]; then
   if [[ ${#active_pipeline_summary[@]} -gt 0 ]]; then
     echo -e "\033[33m[WARNING] Detected Running/Pending Pipeline(s):\033[0m"
     for entry in "${active_pipeline_summary[@]}"; do
-      IFS='|' read -r project pid status url <<< "$entry"
+      IFS="$SEP" read -r project pid status url <<< "$entry"
       echo "Project: $project | Pipeline ID: $pid | Status: $status"
       echo "Pipeline URL: $url"
       echo ""
@@ -374,4 +495,3 @@ else
   echo -e "\033[32mNo open merge requests or active pipelines detected. You can proceed with migration.\033[0m"
   exit 0
 fi
-
