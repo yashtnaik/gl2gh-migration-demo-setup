@@ -255,10 +255,10 @@ jobs:
           # Final verification
           printf '\n'
           echo "[INFO] Final verification..."
-          docker --version
-          node -v
-          npm -v
-          gh --version
+          echo "Docker Version: " $(docker --version)
+          echo "Node JS Version: " $(node -v)
+          echo "NPM Version: " $(npm -v)
+          echo "GH CLI Version: " $(gh --version)
 
           # GitHub CLI extensions
           printf '\n'
