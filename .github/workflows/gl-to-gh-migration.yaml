@@ -48,7 +48,6 @@ env:
   AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
 
 jobs:
-
   # ------------------ 0) Getting Environment Ready ------------------
   getting-env-ready:
     name: getting-env-ready
@@ -64,10 +63,6 @@ jobs:
           echo "# 0) Getting Environment Ready"
           echo "=============================="
           set -euo pipefail
-
-          get_major_version() {
-            echo "$1" | sed -E 's/^v?([0-9]+).*/\1/'
-          }
 
           echo "[INFO] Checking OS version..."
           source /etc/os-release
@@ -95,9 +90,8 @@ jobs:
           declare -a MISSING_PACKAGES=()
           declare -a ACTION_ITEMS=()
 
-          # Validate generic required commands
           printf '\n'
-          echo "[INFO] Validating required base packages..."
+          echo "[INFO] Validating required tooling..."
 
           declare -A REQUIRED_COMMANDS=(
             ["curl"]="curl"
@@ -105,92 +99,30 @@ jobs:
             ["git"]="git"
             ["docker"]="docker.io"
             ["lsb_release"]="lsb-release"
+            ["node"]="nodejs"
+            ["npm"]="npm"
           )
 
           for cmd in "${!REQUIRED_COMMANDS[@]}"; do
             package="${REQUIRED_COMMANDS[$cmd]}"
+
             if command -v "$cmd" >/dev/null 2>&1; then
-              echo "[INFO] $cmd is already installed."
+              echo "[INFO] $cmd detected: $($cmd --version | head -n1)"
             else
               echo "[WARN] $cmd is NOT installed."
               MISSING_PACKAGES+=("$package")
             fi
           done
 
-          # Validate Docker access
-          printf '\n'
-          echo "[INFO] Validating Docker access..."
-
-          if command -v docker >/dev/null 2>&1; then
-            docker --version
-            if ! docker ps >/dev/null 2>&1; then
-              echo "[WARN] Docker installed but runner user lacks access."
-              ACTION_ITEMS+=("Add runner user to docker group")
-            else
-              echo "[INFO] Docker access verified."
-            fi
-          fi
-
-          # Validate Node.js
-          printf '\n'
-          echo "[INFO] Validating Node.js v20..."
-
-          NODE_INSTALL_REQUIRED="false"
-
-          if ! command -v node >/dev/null 2>&1; then
-            echo "[WARN] Node.js is not installed."
-            NODE_INSTALL_REQUIRED="true"
-          else
-            NODE_VERSION="$(node -v)"
-            NODE_MAJOR="$(get_major_version "$NODE_VERSION")"
-            echo "[INFO] Node.js version detected: $NODE_VERSION"
-            if [[ "$NODE_MAJOR" -ne 20 ]]; then
-              echo "[WARN] Node.js v20 is required."
-              NODE_INSTALL_REQUIRED="true"
-            fi
-          fi
-
-          # Validate npm
-          printf '\n'
-          echo "[INFO] Validating npm v10+..."
-
-          NPM_INSTALL_REQUIRED="false"
-
-          if ! command -v npm >/dev/null 2>&1; then
-            echo "[WARN] npm is not installed."
-            NPM_INSTALL_REQUIRED="true"
-          else
-            NPM_VERSION="$(npm -v)"
-            NPM_MAJOR="$(get_major_version "$NPM_VERSION")"
-            echo "[INFO] npm version detected: $NPM_VERSION"
-            if [[ "$NPM_MAJOR" -lt 10 ]]; then
-              echo "[WARN] npm v10+ is required."
-              NPM_INSTALL_REQUIRED="true"
-            fi
-          fi
-
-          # Validate GitHub CLI
-          printf '\n'
-          echo "[INFO] Validating GitHub CLI..."
-
-          GH_INSTALL_REQUIRED="false"
-
-          if ! command -v gh >/dev/null 2>&1; then
-            echo "[WARN] GitHub CLI is not installed."
-            GH_INSTALL_REQUIRED="true"
-          else
-            echo "[INFO] GitHub CLI already installed."
-            gh --version
-          fi
-
-          # Install generic missing packages
+          # Install missing packages
           if [[ "${#MISSING_PACKAGES[@]}" -gt 0 ]]; then
             printf '\n'
-            echo "[INFO] Missing base packages detected:"
+            echo "[INFO] Missing packages detected:"
             printf ' - %s\n' "${MISSING_PACKAGES[@]}"
+
             if [[ "$HAS_SUDO" == "true" ]]; then
               printf '\n'
-              echo "[INFO] Installing missing base packages..."
+              echo "[INFO] Installing missing packages..."
               sudo apt-get update -y
               sudo apt-get install -y "${MISSING_PACKAGES[@]}"
             else
@@ -200,40 +132,42 @@ jobs:
             fi
           fi
 
-          # Install Node.js v20
-          if [[ "$NODE_INSTALL_REQUIRED" == "true" ]]; then
-            if [[ "$HAS_SUDO" == "true" ]]; then
-              printf '\n'
-              echo "[INFO] Installing Node.js 20.x..."
-              curl -fsSL https://deb.nodesource.com/setup_20.x | sudo -E bash -
-              sudo apt-get install -y nodejs
+          # Validate Docker access
+          printf '\n'
+          echo "[INFO] Validating Docker access..."
+
+          if command -v docker >/dev/null 2>&1; then
+            if ! docker ps >/dev/null 2>&1; then
+              echo "[WARN] Docker installed but runner user lacks access."
+              ACTION_ITEMS+=("Add runner user to docker group")
             else
-              ACTION_ITEMS+=("Install Node.js v20")
+              echo "[INFO] Docker access verified."
             fi
           fi
 
-          # Install / Upgrade npm v10+
-          if [[ "$NPM_INSTALL_REQUIRED" == "true" ]]; then
-            if [[ "$HAS_SUDO" == "true" ]]; then
-              printf '\n'
-              echo "[INFO] Upgrading npm to v10..."
-              sudo npm install -g npm@10
-            else
-              ACTION_ITEMS+=("Install npm v10+")
-            fi
-          fi
+          # Validate GitHub CLI
+          printf '\n'
+          echo "[INFO] Validating GitHub CLI..."
 
-          # Install GitHub CLI
-          if [[ "$GH_INSTALL_REQUIRED" == "true" ]]; then
+          if command -v gh >/dev/null 2>&1; then
+            echo "[INFO] GitHub CLI detected: $(gh --version | head -n1)"
+          else
+            echo "[WARN] GitHub CLI is NOT installed."
+
             if [[ "$HAS_SUDO" == "true" ]]; then
               printf '\n'
               echo "[INFO] Installing GitHub CLI..."
+
               sudo mkdir -p -m 755 /etc/apt/keyrings
+
               curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg | \
                 sudo dd of=/etc/apt/keyrings/githubcli-archive-keyring.gpg
+
               sudo chmod go+r /etc/apt/keyrings/githubcli-archive-keyring.gpg
+
               echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" | \
                 sudo tee /etc/apt/sources.list.d/github-cli.list >/dev/null
+
               sudo apt-get update -y
               sudo apt-get install -y gh
             else
@@ -252,34 +186,78 @@ jobs:
             exit 1
           fi
 
+          # Install npm packages
+          printf '\n'
+          echo "[INFO] Installing npm packages..."
+          echo "--------------------------------"
+
+          if [[ -f package-lock.json ]]; then
+            npm ci --silent
+          else
+            npm install @octokit/rest @octokit/graphql
+          fi
+
           # Final verification
           printf '\n'
           echo "[INFO] Final verification..."
-          echo "Docker Version: " $(docker --version)
-          echo "Node JS Version: " $(node -v)
-          echo "NPM Version: " $(npm -v)
-          echo "GH CLI Version: " $(gh --version)
+          echo "Docker Version : $(docker --version)"
+          echo "Node Version   : $(node --version)"
+          echo "npm Version    : $(npm --version)"
+          echo "GH CLI Version : $(gh --version | head -n1)"
+
+          printf '\n'
+          echo "[INFO] Listing npm packages..."
+          npm list @octokit/rest @octokit/graphql || true
 
           # GitHub CLI extensions
           printf '\n'
           echo "[INFO] Installing GitHub CLI extensions..."
-          gh extension install https://github.com/mona-actions/gh-gitlab-stats || gh extension upgrade gh-gitlab-stats || true
-          gh extension install https://github.com/mona-actions/gh-migration-monitor || gh extension upgrade gh-migration-monitor || true
-          gh extension install https://github.com/github/gh-ado2gh || gh extension upgrade gh-ado2gh || true
+
+          gh extension install https://github.com/mona-actions/gh-gitlab-stats || \
+            gh extension upgrade gh-gitlab-stats || true
+
+          gh extension install https://github.com/mona-actions/gh-migration-monitor || \
+            gh extension upgrade gh-migration-monitor || true
+
+          gh extension install https://github.com/github/gh-ado2gh || \
+            gh extension upgrade gh-ado2gh || true
+
+          # Verify extensions
+          gh extension list | grep -q "gh-gitlab-stats" || {
+            echo "[ERROR] gh-gitlab-stats extension missing"
+            exit 1
+          }
+
+          gh extension list | grep -q "gh-migration-monitor" || {
+            echo "[ERROR] gh-migration-monitor extension missing"
+            exit 1
+          }
+
+          gh extension list | grep -q "gh-ado2gh" || {
+            echo "[ERROR] gh-ado2gh extension missing"
+            exit 1
+          }
+
+          printf '\n'
           echo "[INFO] Installed extensions:"
           gh extension list
 
           # Build gl-exporter image
           printf '\n'
           echo "[INFO] Building gl-exporter Docker image if not present..."
+
           if ! docker image inspect gl-exporter >/dev/null 2>&1; then
             echo "[INFO] gl-exporter image not found. Building now..."
+
             [ -d "./gl_exporter" ] || {
               echo "[ERROR] gl_exporter directory not found"
               exit 1
             }
+
             docker build --no-cache=true -t gl-exporter ./gl_exporter
+
             echo "[INFO] Verifying gl-exporter image..."
+
             docker image inspect gl-exporter >/dev/null 2>&1 || {
               echo "[ERROR] gl-exporter build failed"
               exit 1
@@ -290,7 +268,9 @@ jobs:
 
           # Disk check
           printf '\n'
-          echo "[INFO] Checking disk space..."
+          echo "================================"
+          echo "[INFO] Disk Space Information"
+          echo "================================"
           df -h /
           printf '\n'
 
@@ -357,7 +337,7 @@ jobs:
             exit 1
           fi
 
-          printf ' \n'
+          printf '\n'
           echo "Environmental Variables"
           echo "-----------------------"
           echo " - SOURCE_GL_SERVER_URL       = $SOURCE_GL_SERVER_URL"
@@ -373,7 +353,7 @@ jobs:
             echo " - AWS_BUCKET_NAME            = $AWS_BUCKET_NAME"
             echo " - AWS_REGION                 = $AWS_REGION"
           fi
-          printf ' \n'
+          printf '\n'
           echo "Validating required scripts exist and are executable"
           echo "----------------------------------------------------"
 
@@ -395,37 +375,7 @@ jobs:
           # Validate Inventory file exists and not empty
           [[ -z "${INVENTORY_FILE:-}" ]] && echo "[ERROR] INVENTORY_FILE not set" && exit 1
           [[ ! -s "$INVENTORY_FILE" ]] && echo "[ERROR] Inventory file missing or empty" && exit 1
-
-          printf ' \n'
-          echo "Checking basic tooling"
-          echo "----------------------"
-          missing=()
-
-          for cmd in node npm jq gh; do
-            if ! command -v "$cmd" >/dev/null 2>&1; then
-              missing+=("$cmd")
-            fi
-          done
-
-          if [ "${#missing[@]}" -ne 0 ]; then
-            echo "[ERROR] Missing required commands:"
-            for m in "${missing[@]}"; do
-              echo "  - $m"
-            done
-            exit 1
-          else
-            echo "[INFO] All required commands are present"
-          fi
-
-          printf ' \n'
-          echo "Installing NPM packages"
-          echo "-----------------------"
-          npm ci --silent || npm install @octokit/rest @octokit/graphql
-
-          printf ' \n'
-          echo "Listing NPM packages"
-          echo "--------------------"
-          npm list @octokit/rest @octokit/graphql
+          printf '\n'
 
   # ------------------ 2) Pre-Migration Readiness Check ------------------
   pre-migration-readiness-check:
@@ -465,11 +415,11 @@ jobs:
             echo "[ERROR] Readiness check failed"; cat gl-migration-readiness-check.out; exit 1;
           }
 
-          printf ' \n'
+          printf '\n'
           echo "Output of gl-migration-readiness-check.sh"
           echo "----------------------------------------"
           cat gl-migration-readiness-check.out
-          printf ' \n'
+          printf '\n'
 
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
@@ -551,11 +501,11 @@ jobs:
             echo "[ERROR] Migration archive generation failed"; cat generate-gl-migration-archive.out; exit 1;
           }
 
-          printf ' \n'
+          printf '\n'
           echo "Output of generate-gl-migration-archive.sh"
           echo "-----------------------------------------"
           cat generate-gl-migration-archive.out
-          printf ' \n'
+          printf '\n'
 
           ARCHIVE_EXPORT="$(grep -E '^export[[:space:]]+ARCHIVE_LIST=' generate-gl-migration-archive.out || true)"
           [[ -n "$ARCHIVE_EXPORT" ]] || { echo "[ERROR] ARCHIVE_LIST export line not found"; exit 1; }
@@ -646,17 +596,17 @@ jobs:
           echo "Rewritten ARCHIVE_LIST = $ARCHIVE_LIST"
           test -f "$ARCHIVE_LIST" || { echo "[ERROR] Archive list not found: $ARCHIVE_LIST"; exit 1; }
 
-          printf ' \n'
+          printf '\n'
           echo "[INFO] Uploading migration archives..."
           ./upload-gl-migration-archive.sh > upload-gl-migration-archive.out 2>&1 || {
             echo "[ERROR] Migration archive upload failed"; cat upload-gl-migration-archive.out; exit 1;
           }
 
-          printf ' \n'
+          printf '\n'
           echo "Output of upload-gl-migration-archive.sh"
           echo "---------------------------------------"
           cat upload-gl-migration-archive.out
-          printf ' \n'
+          printf '\n'
 
           UPLOAD_EXPORT="$(grep -E '^export[[:space:]]+UPLOADED_ARCHIVES=' upload-gl-migration-archive.out || true)"
           [[ -n "$UPLOAD_EXPORT" ]] || { echo "[ERROR] UPLOADED_ARCHIVES export line not found"; exit 1; }
@@ -749,11 +699,11 @@ jobs:
             echo "[ERROR] Migration initiation failed"; cat start-gl2gh-repo-migration.out; exit 1;
           }
 
-          printf ' \n'
+          printf '\n'
           echo "Output of start-gl2gh-repo-migration.sh"
           echo "--------------------------------------"
           cat start-gl2gh-repo-migration.out
-          printf ' \n'
+          printf '\n'
 
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
@@ -835,7 +785,7 @@ jobs:
           start_started=$(get_last_num_for_key "$START_OUT" "started")
           start_fail=$(get_last_num_for_key "$START_OUT" "Failed")
 
-          printf ' \n'
+          printf '\n'
           echo "FINAL SUMMARY"
           echo "-------------"
           printf "Readiness check            : See gl-migration-readiness-check.out\n"
@@ -845,12 +795,12 @@ jobs:
 
           total_fail=$(( gen_fail + up_fail + start_fail ))
 
-          printf ' \n'
+          printf '\n'
           echo "FAILURES"
           echo "--------"
 
           if [ "$total_fail" -gt 0 ]; then
-            printf "Partial failures detected. Total failed = %s\n" "$total_fail"
+            printf "Failures detected. Total failed = %s\n" "$total_fail"
             printf "Failures in generating migration archives = %s\n" "$gen_fail"
             printf "Failures in uploading migration archives = %s\n" "$up_fail"
             printf "Failures in repository migration = %s\n" "$start_fail"
@@ -860,7 +810,7 @@ jobs:
           if [ "$start_started" -eq 0 ]; then
             echo "--------------------------No migration was started.--------------------------"
             printf "Start repository migrations: total=%s, started=%s, failed=%s\n" "$start_total" "$start_started" "$start_fail"
-            printf ' \n'
+            printf '\n'
             echo "Listing failures if any.."
             printf "Failures in generating migration archives = %s\n" "$gen_fail"
             printf "Failures in uploading migration archives = %s\n" "$up_fail"
@@ -869,14 +819,18 @@ jobs:
             echo "No migrations started"
             exit 1
           fi
+
+          if [ "$start_started" -gt 0 ]; then
+            echo "Total Number of Migrations Started: $start_started"
+          fi
           
-          printf ' \n'
+          printf '\n'
           echo "--------------------------------------------------------------------------------------"
           echo "Pipeline execution completed. Review the summary and artifacts for details."
           echo "Migration IDs for initiated migrations are available in start-gl2gh-repo-migration.out"
           echo "--------------------------------------------------------------------------------------"
 
-          printf ' \n'
+          printf '\n'
           echo "============================================================"
           echo "# To Monitor status of migration for GitHub Enterprise Cloud"
           echo "============================================================"
@@ -885,13 +839,13 @@ jobs:
           echo "OR"
           echo "gh ado2gh wait-for-migration --migration-id <migration-id>"
 
-          printf ' \n'
+          printf '\n'
           echo "================================================================================"
           echo "# To Monitor status of migration for GitHub Enterprise Cloud with Data Residency"
           echo "================================================================================"
           echo "Monitor migration progress manually using:"
-          echo "gh ado2gh wait-for-migration --migration-id <migration-id> --target-api-url https://api.SUBDOMAIN/ghe.com"
-          printf ' \n'
+          echo "gh ado2gh wait-for-migration --migration-id <migration-id> --target-api-url https://api.SUBDOMAIN.ghe.com"
+          printf '\n'
 
           } | tee "$SUMMARY_FILE"
 
