@@ -177,7 +177,9 @@ Configure CI/CD secrets and variables in:
 
 - If storage type is AWS
 **GitHub Repository → Settings → Secrets and Variables → Actions → New repository variable**
-
+  
+| Name | Value |
+|--------|-------------|
 | `AWS_BUCKET_NAME` | `aws-bucket` |
 | `AWS_REGION` | `us-west` |
 
