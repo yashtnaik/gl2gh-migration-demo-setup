@@ -29,7 +29,7 @@ Required scopes:
 - `user`
 
 ### 2.4 Enable GitHub Object Storage Feature Flag
-- GitHub object storage feature flag must be enabled both for GitHub handle and GitHub organizations. Raise a request with GitHub Support to enable this feature.
+ - GitHub object storage feature flag must be enabled for both the GitHub enterprise/account handle and the target GitHub organizations.
 
 ### 2.5 Intermediate Storage for Archive Files
 - GitHub Storage (up to 30 GB)
@@ -61,7 +61,6 @@ https://docs.github.com/en/enterprise-cloud@latest/migrations/ado/managing-acces
         ├── index.js
         ├── issue.js
         ├── migration.js
-        ├── package.json
         ├── repository.js
         ├── start-repo-migration.js
         ├── state.js
@@ -113,7 +112,7 @@ This directory contains JavaScript modules used to orchestrate GitHub migration 
 Before triggering the pipeline, generate an inventory file using the GitHub CLI extension `gitlab-stats`:
 
 ```bash
-gh gitlab-stats --hostname "SOURCE_GL_SERVER_URL" --token "GITLAB_API_PRIVATE_TOKEN" --namespace <GITLAB_GROUP>
+gh gitlab-stats --hostname "gitlab.company.com" --token "glpat-xxxx" --namespace my-gitlab-group
 ```
 
 This produces a CSV inventory of repositories.
@@ -258,7 +257,7 @@ Migration-monitor extension is not supported in GitHub Cloud with Data Residency
 ```
 
 ## 10. Post Migration Validation
-- Run the below steps to perform migration validation
+- Run the following steps to perform migration validation.
 
 ```bash
 export INVENTORY_FILE="<your-inventory-file>.csv"
@@ -321,7 +320,7 @@ gh ado2gh reclaim-mannequin --github-org "{github-org}" --csv $CSV_FILE --skip-i
 ```
 gh ado2gh reclaim-mannequin --github-org "{github-org}" --csv $CSV_FILE --skip-invitation --target-api-url https://api.SUBDOMAIN.ghe.com
 ```
-## 12 Appendix
+## 12. Appendix
 ### 12.1 Install GH CLI
 - Install GitHub CLI by following the link below
 ```
