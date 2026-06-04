@@ -14,7 +14,7 @@ on:
       RUNNER_LABEL:
         description: "Runner label"
         type: string
-        default: "GLMigration"
+        default: "ubuntu-latest"
 
 # ------------------ Global Variables ------------------
 env:
