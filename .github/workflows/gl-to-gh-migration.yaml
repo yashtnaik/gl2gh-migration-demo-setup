@@ -219,6 +219,17 @@ jobs:
           printf '\n'
           echo "[INFO] Installing GitHub CLI extensions..."
 
+          # Validate GH variables before use
+          [[ -n ${GH_PAT:-} ]] || {
+            echo "[ERROR] GH_PAT is required"
+            exit 1
+          }
+    
+          [[ -n ${GH_HOST:-} ]] || {
+            echo "[ERROR] GH_HOST is required"
+            exit 1
+          }
+          
           # Unset GH_TOKEN before authenticating and installing GH extensions
           unset GH_TOKEN
 
