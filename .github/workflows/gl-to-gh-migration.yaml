@@ -422,6 +422,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: pre-migration-readiness-check-artifacts
+          retention-days: 7
           path: |
             gl-migration-readiness-check.out
             logs/
@@ -553,6 +554,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: generate-migration-archives-artifacts
+          retention-days: 7
           path: |
             generate-gl-migration-archive.out
             generate-migration-archive-output-var.env
@@ -654,6 +656,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: upload-migration-archives-artifacts
+          retention-days: 7
           path: |
             upload-gl-migration-archive.out
             upload-migration-archive-output-var.env
@@ -734,6 +737,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: start-repository-migration-artifacts
+          retention-days: 7
           path: |
             start-gl2gh-repo-migration.out
             output_files/
@@ -878,6 +882,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: display-final-summary-artifacts
+          retention-days: 7
           path: |
             gl-migration-readiness-check.out
             generate-gl-migration-archive.out
