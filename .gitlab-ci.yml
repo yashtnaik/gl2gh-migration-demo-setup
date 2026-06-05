@@ -9,8 +9,11 @@ spec:
       description: "Allowed values are GitHub or GitHubDR"
       type: string
       default: "GitHub"
+    RUNNER_LABEL:
+      description: "Enter GitLab Runner Tag"
+      type: string
+      default: "GLMigration"
 ---
-
 workflow:
   rules:
     - if: $CI_PIPELINE_SOURCE == "web"
@@ -29,24 +32,236 @@ cache:
 # ------------------ Global Variables ------------------
 variables:
   DEBIAN_FRONTEND: "noninteractive"
+  CI_PROJECT_DIR: "$CI_PROJECT_DIR"
+
   INVENTORY_FILE: $[[ inputs.INVENTORY_FILE ]]
   GITHUB_TYPE: $[[ inputs.GITHUB_TYPE ]]
   GH_TOKEN: $GH_PAT
 
 stages:
+  - getting-env-ready
   - validate-prerequisites
   - pre-migration-readiness-check
   - approve-after-readiness-check
   - generate-migration-archives
   - upload-migration-archives
   - start-repository-migration
-  - post-migration-validation
   - display-final-summary
+
+# ------------------ 0) Getting Environment Ready ------------------
+getting-env-ready:
+  stage: getting-env-ready
+  tags: $[[ inputs.RUNNER_LABEL ]]
+  script:
+    - |
+      echo "=============================="
+      echo "# 0) Getting Environment Ready"
+      echo "=============================="
+      set -euo pipefail
+
+      echo "[INFO] Checking OS version..."
+      source /etc/os-release
+
+      echo "================================"
+      echo "OS: ${PRETTY_NAME:-Unknown}"
+      echo "================================"
+
+      if [[ "${ID:-}" != "ubuntu" ]]; then
+        echo "[ERROR] Ubuntu is required. Current OS: ${PRETTY_NAME:-Unknown}"
+        exit 1
+      fi
+
+      # Check sudo access
+      HAS_SUDO="false"
+
+      if command -v sudo >/dev/null 2>&1 && sudo -n true >/dev/null 2>&1; then
+        HAS_SUDO="true"
+        echo "[INFO] User has sudo access."
+      else
+        echo "[INFO] User does NOT have sudo access."
+      fi
+
+      # Track missing items and actions
+      declare -a MISSING_PACKAGES=()
+      declare -a ACTION_ITEMS=()
+
+      printf '\n'
+      echo "[INFO] Validating required tooling..."
+
+      declare -A REQUIRED_COMMANDS=(
+        ["curl"]="curl"
+        ["jq"]="jq"
+        ["git"]="git"
+        ["docker"]="docker.io"
+        ["node"]="nodejs"
+        ["npm"]="npm"
+      )
+
+      for cmd in "${!REQUIRED_COMMANDS[@]}"; do
+        package="${REQUIRED_COMMANDS[$cmd]}"
+
+        if command -v "$cmd" >/dev/null 2>&1; then
+          echo "[INFO] $cmd detected: $($cmd --version 2>/dev/null | head -n1 || true)"
+        else
+          echo "[WARN] $cmd is NOT installed."
+          MISSING_PACKAGES+=("$package")
+        fi
+      done
+
+      # Install missing packages
+      if [[ "${#MISSING_PACKAGES[@]}" -gt 0 ]]; then
+        printf '\n'
+        echo "[INFO] Missing packages detected:"
+        printf ' - %s\n' "${MISSING_PACKAGES[@]}"
+
+        if [[ "$HAS_SUDO" == "true" ]]; then
+          printf '\n'
+          echo "[INFO] Installing missing packages..."
+          sudo apt-get update -y
+          sudo apt-get install -y "${MISSING_PACKAGES[@]}"
+        else
+          for pkg in "${MISSING_PACKAGES[@]}"; do
+            ACTION_ITEMS+=("Install package: $pkg")
+          done
+        fi
+      fi
+
+      # Validate Docker access
+      printf '\n'
+      echo "[INFO] Validating Docker access..."
+
+      if command -v docker >/dev/null 2>&1; then
+        if ! docker ps >/dev/null 2>&1; then
+          echo "[WARN] Docker installed but runner user lacks access."
+          ACTION_ITEMS+=("Add runner user to docker group")
+        else
+          echo "[INFO] Docker access verified."
+        fi
+      fi
+
+      # Validate GitHub CLI
+      printf '\n'
+      echo "[INFO] Validating GitHub CLI..."
+
+      if command -v gh >/dev/null 2>&1; then
+        echo "[INFO] GitHub CLI detected: $(gh --version | head -n1)"
+      else
+        echo "[WARN] GitHub CLI is NOT installed."
+
+        if [[ "$HAS_SUDO" == "true" ]]; then
+          printf '\n'
+          echo "[INFO] Installing GitHub CLI..."
+
+          sudo mkdir -p -m 755 /etc/apt/keyrings
+          curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg | \
+            sudo dd of=/etc/apt/keyrings/githubcli-archive-keyring.gpg >/dev/null 2>&1
+
+          sudo chmod go+r /etc/apt/keyrings/githubcli-archive-keyring.gpg
+
+          echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" | \
+            sudo tee /etc/apt/sources.list.d/github-cli.list >/dev/null
+
+          sudo apt-get update -y
+          sudo apt-get install -y gh
+        else
+          ACTION_ITEMS+=("Install GitHub CLI (gh)")
+        fi
+      fi
+
+      # Final validation summary
+      if [[ "${#ACTION_ITEMS[@]}" -gt 0 && "$HAS_SUDO" != "true" ]]; then
+        printf '\n'
+        echo "======================================================"
+        echo "[ERROR] Runner prerequisite validation failed"
+        echo "======================================================"
+        echo "[ACTION REQUIRED] Please complete the following:"
+        printf ' - %s\n' "${ACTION_ITEMS[@]}"
+        exit 1
+      fi
+
+      # Install npm packages
+      printf '\n'
+      echo "[INFO] Installing npm packages..."
+      echo "--------------------------------"
+
+      if [[ -f package-lock.json ]]; then
+        npm ci --silent
+      else
+        npm install @octokit/rest @octokit/graphql
+      fi
+
+      # Final verification
+      printf '\n'
+      echo "[INFO] Final verification..."
+      command -v docker >/dev/null 2>&1 && echo "Docker Version : $(docker --version)"
+      command -v node >/dev/null 2>&1 && echo "Node Version   : $(node --version)"
+      command -v npm >/dev/null 2>&1 && echo "npm Version    : $(npm --version)"
+      command -v gh >/dev/null 2>&1 && echo "GH CLI Version : $(gh --version | head -n1)"
+
+      printf '\n'
+      echo "[INFO] Listing npm packages..."
+      npm list @octokit/rest @octokit/graphql || true
+
+      # GitHub CLI extensions
+      printf '\n'
+      echo "[INFO] Installing GitHub CLI extensions..."
+
+      # Validate GH variables before use
+      [[ -n ${GH_PAT:-} ]] || {
+        echo "[ERROR] GH_PAT is required"
+        exit 1
+      }
+
+      [[ -n ${GH_HOST:-} ]] || {
+        echo "[ERROR] GH_HOST is required"
+        exit 1
+      }
+
+      # Unset GH_TOKEN if set before authenticating and installing GH extensions
+      unset GH_TOKEN
+
+      echo "Login to Github"
+      echo "$GH_PAT" | gh auth login --with-token --hostname "$GH_HOST"
+
+      # Install Extensions
+      gh extension install https://github.com/mona-actions/gh-gitlab-stats || gh extension upgrade gh-gitlab-stats || true
+      gh extension install https://github.com/mona-actions/gh-migration-monitor || gh extension upgrade gh-migration-monitor || true
+      gh extension install https://github.com/github/gh-ado2gh || gh extension upgrade gh-ado2gh || true
+
+      # Verify GH extensions
+      echo "[INFO] Verifying GitHub CLI extensions..."
+      EXTENSIONS="$(gh extension list)"
+      echo "$EXTENSIONS" | grep -q "gh-gitlab-stats" || {
+        echo "[ERROR] gh-gitlab-stats extension missing"
+        exit 1
+      }
+      echo "$EXTENSIONS" | grep -q "gh-migration-monitor" || {
+        echo "[ERROR] gh-migration-monitor extension missing"
+        exit 1
+      }
+      echo "$EXTENSIONS" | grep -q "ado2gh" || {
+        echo "[ERROR] gh-ado2gh extension missing"
+        exit 1
+      }
+
+      printf '\n'
+      echo "[INFO] Installed GH extensions:"
+      gh extension list
+
+      # Disk check
+      printf '\n'
+      echo "================================"
+      echo "[INFO] Disk Space Information"
+      echo "================================"
+      df -h /
+      printf '\n'
 
 # ------------------ 1) Validate Prerequisites ------------------
 validate-prerequisites:
   stage: validate-prerequisites
-  tags: ["GLMigration"]
+  tags: $[[ inputs.RUNNER_LABEL ]]
+  needs:
+    - job: getting-env-ready
   script:
     - |
       echo "============================"
@@ -71,50 +286,45 @@ validate-prerequisites:
       [[ -n ${GITLAB_API_PRIVATE_TOKEN:-} ]] || { echo "[ERROR] GITLAB_API_PRIVATE_TOKEN is required"; exit 1; }
       [[ -n ${GITLAB_USERNAME:-} ]] || { echo "[ERROR] GITLAB_USERNAME is required"; exit 1; }
       [[ -n ${GH_PAT:-} ]] || { echo "[ERROR] GH_PAT is required"; exit 1; }
+      [[ -n ${GH_HOST:-} ]] || { echo "[ERROR] GH_HOST is required"; exit 1; }
       [[ -n ${INVENTORY_FILE:-} ]] || { echo "[ERROR] INVENTORY_FILE is required"; exit 1; }
+      [[ -n ${STORAGE_TYPE:-} ]] || { echo "[ERROR] STORAGE_TYPE is required (GITHUB or AZURE or AWS)"; exit 1; }
 
-      # DR specific validations
-      if [[ "$GITHUB_TYPE" == "GitHubDR" ]]; then
-        [[ -n ${GH_SERVER_URL:-} ]] || { echo "[ERROR] GH_SERVER_URL is required for GitHubDR"; exit 1; }
-        [[ -n ${GH_API_URL:-} ]] || { echo "[ERROR] GH_API_URL is required for GitHubDR"; exit 1; }
-        [[ -n ${STORAGE_TYPE:-} ]] || { echo "[ERROR] STORAGE_TYPE is required (AZURE or AWS)"; exit 1; }
-
-        if [[ "$STORAGE_TYPE" == "AZURE" ]]; then
-          [[ -n ${AZ_CONTAINER:-} ]] || { echo "[ERROR] AZ_CONTAINER is required"; exit 1; }
-          [[ -n ${AZURE_STORAGE_CONNECTION_STRING:-} ]] || { echo "[ERROR] AZURE_STORAGE_CONNECTION_STRING is required"; exit 1; }
-        elif [[ "$STORAGE_TYPE" == "AWS" ]]; then
-          [[ -n ${AWS_BUCKET_NAME:-} ]] || { echo "[ERROR] AWS_BUCKET_NAME is required"; exit 1; }
-          [[ -n ${AWS_REGION:-} ]] || { echo "[ERROR] AWS_REGION is required"; exit 1; }
-          [[ -n ${AWS_ACCESS_KEY_ID:-} ]] || { echo "[ERROR] AWS_ACCESS_KEY_ID is required"; exit 1; }
-          [[ -n ${AWS_SECRET_ACCESS_KEY:-} ]] || { echo "[ERROR] AWS_SECRET_ACCESS_KEY is required"; exit 1; }
-        else
-          echo "[ERROR] STORAGE_TYPE must be AZURE or AWS"
-          exit 1
-        fi
+      if [[ "$STORAGE_TYPE" == "AZURE" ]]; then
+        [[ -n ${AZ_CONTAINER:-} ]] || { echo "[ERROR] AZ_CONTAINER is required"; exit 1; }
+        [[ -n ${AZURE_STORAGE_CONNECTION_STRING:-} ]] || { echo "[ERROR] AZURE_STORAGE_CONNECTION_STRING is required"; exit 1; }
+        echo "[INFO] STORAGE_TYPE: AZURE"
+      elif [[ "$STORAGE_TYPE" == "AWS" ]]; then
+        [[ -n ${AWS_BUCKET_NAME:-} ]] || { echo "[ERROR] AWS_BUCKET_NAME is required"; exit 1; }
+        [[ -n ${AWS_REGION:-} ]] || { echo "[ERROR] AWS_REGION is required"; exit 1; }
+        [[ -n ${AWS_ACCESS_KEY_ID:-} ]] || { echo "[ERROR] AWS_ACCESS_KEY_ID is required"; exit 1; }
+        [[ -n ${AWS_SECRET_ACCESS_KEY:-} ]] || { echo "[ERROR] AWS_SECRET_ACCESS_KEY is required"; exit 1; }
+        echo "[INFO] STORAGE_TYPE: AWS"
+      elif [[ "$STORAGE_TYPE" == "GITHUB" ]]; then
+        echo "[INFO] STORAGE_TYPE: GITHUB"
+      else
+        echo "[ERROR] STORAGE_TYPE must be GITHUB or AZURE or AWS"
+        exit 1
       fi
 
-      printf ' \n'    
+      printf '\n'
       echo "Environmental Variables"
       echo "-----------------------"
       echo " - SOURCE_GL_SERVER_URL       = $SOURCE_GL_SERVER_URL"
       echo " - GITLAB_USERNAME            = $GITLAB_USERNAME"
       echo " - INVENTORY_FILE             = $INVENTORY_FILE"
       echo " - GITHUB_TYPE                = $GITHUB_TYPE"
-      [[ -n ${GH_SERVER_URL:-} ]] && echo " - GH_SERVER_URL              = $GH_SERVER_URL"
-      [[ -n ${GH_API_URL:-} ]] && echo " - GH_API_URL                 = $GH_API_URL"
-      [[ -n ${STORAGE_TYPE:-} ]] && echo " - STORAGE_TYPE               = $STORAGE_TYPE"
-      [[ -n ${AZ_CONTAINER:-} ]] && echo " - AZ_CONTAINER               = $AZ_CONTAINER"
-      [[ -n ${AZURE_STORAGE_CONNECTION_STRING:-} ]] && echo " - AZURE_STORAGE_CONNECTION_STRING               = [REDACTED]"
-      [[ -n ${AWS_BUCKET_NAME:-} ]] && echo " - AWS_BUCKET_NAME               = $AWS_BUCKET_NAME"
-      [[ -n ${AWS_REGION:-} ]] && echo " - AWS_REGION               = $AWS_REGION"
-      [[ -n ${AWS_ACCESS_KEY_ID:-} ]] && echo " - AWS_ACCESS_KEY_ID               = [REDACTED]"
-      [[ -n ${AWS_SECRET_ACCESS_KEY:-} ]] && echo " - AWS_SECRET_ACCESS_KEY               = [REDACTED]"
+      echo " - GH_HOST                    = $GH_HOST"
+      echo " - STORAGE_TYPE               = $STORAGE_TYPE"
 
-      echo " - GH_PAT                     = [REDACTED]"
-      echo " - GH_TOKEN                   = [REDACTED]"
-      echo " - GITLAB_API_PRIVATE_TOKEN   = [REDACTED]"
-
-      printf ' \n'
+      if [[ "$STORAGE_TYPE" == "AZURE" ]]; then
+        echo " - AZ_CONTAINER               = $AZ_CONTAINER"
+      elif [[ "$STORAGE_TYPE" == "AWS" ]]; then
+        echo " - AWS_BUCKET_NAME            = $AWS_BUCKET_NAME"
+        echo " - AWS_REGION                 = $AWS_REGION"
+      fi
+      
+      printf '\n'
       echo "Validating required scripts exist and are executable"
       echo "----------------------------------------------------"
 
@@ -139,41 +349,14 @@ validate-prerequisites:
       [[ -z "${INVENTORY_FILE:-}" ]] && echo "[ERROR] INVENTORY_FILE not set" && exit 1
       [[ ! -s "$INVENTORY_FILE" ]] && echo "[ERROR] Inventory file missing or empty" && exit 1
 
-      printf ' \n'
-      echo "Checking basic tooling"
-      echo "----------------------"
-      missing=()
-
-      for cmd in node npm jq gh; do
-        if ! command -v "$cmd" >/dev/null 2>&1; then
-          missing+=("$cmd")
-        fi
-      done
-
-      if [ "${#missing[@]}" -ne 0 ]; then
-        echo "[ERROR] Missing required commands:"
-        for m in "${missing[@]}"; do
-          echo "  - $m"
-        done
-        exit 1
-      else
-        echo "[INFO] All required commands are present"
-      fi
-
-      printf ' \n'
-      echo "Installing NPM packages"
-      echo "-----------------------"
-      npm ci --silent || npm install @octokit/rest @octokit/graphql
-
-      printf ' \n'
-      echo "Listing NPM packages"
-      echo "--------------------"
-      npm list @octokit/rest @octokit/graphql
-
+      printf '\n'
+      
 # ------------------ 2) Pre-Migration Readiness Check ------------------
 pre-migration-readiness-check:
   stage: pre-migration-readiness-check
-  tags: ["GLMigration"]
+  tags: $[[ inputs.RUNNER_LABEL ]]
+  needs:
+    - job: validate-prerequisites
   script:
     - |
       echo "=================================="
@@ -194,11 +377,11 @@ pre-migration-readiness-check:
         echo "[ERROR] Readiness check failed"; cat gl-migration-readiness-check.out; exit 1;
       }
 
-      printf ' \n'
+      printf '\n'
       echo "Output of gl-migration-readiness-check.sh"
       echo "----------------------------------------"
       cat gl-migration-readiness-check.out
-      printf ' \n'
+      printf '\n'
 
   artifacts:
     paths:
@@ -209,7 +392,7 @@ pre-migration-readiness-check:
 # ------------------ Approve after Readiness Check ------------------
 approve-after-readiness-check:
   stage: approve-after-readiness-check
-  tags: ["GLMigration"]
+  tags: $[[ inputs.RUNNER_LABEL ]]
   when: manual
   rules:
     - if: '$CI_PIPELINE_SOURCE == "web"'
@@ -230,11 +413,14 @@ approve-after-readiness-check:
       echo
       echo "If everything looks good, click 'Play' to continue."
 
-
 # ------------------ 3) Generate Migration Archives ------------------
 generate-migration-archives:
   stage: generate-migration-archives
-  tags: ["GLMigration"]
+  tags: $[[ inputs.RUNNER_LABEL ]]
+  needs:
+    - job: approve-after-readiness-check
+    - job: pre-migration-readiness-check
+      artifacts: true
   script:
     - |
       echo "================================"
@@ -250,6 +436,36 @@ generate-migration-archives:
       export GH_TOKEN="${GH_TOKEN:-}"
       export GITHUB_TOKEN="${GITHUB_TOKEN:-}"
       export GITHUB_TYPE="$GITHUB_TYPE"
+      export GH_HOST="${GH_HOST:-github.com}"
+      export STORAGE_TYPE="${STORAGE_TYPE:-}"
+
+      # Build gl-exporter image
+      printf '\n'
+      echo "[INFO] Building gl-exporter Docker image if not present..."
+
+      if ! docker image inspect gl-exporter >/dev/null 2>&1; then
+        echo "[INFO] gl-exporter image not found. Building now..."
+
+        [ -d "./gl_exporter" ] || {
+          echo "[ERROR] gl_exporter directory not found"
+          exit 1
+        }
+
+        docker build --no-cache=true -t gl-exporter ./gl_exporter
+
+        echo "[INFO] Verifying gl-exporter image..."
+
+        docker image inspect gl-exporter >/dev/null 2>&1 || {
+          echo "[ERROR] gl-exporter build failed"
+          exit 1
+        }
+      else
+        echo "[INFO] gl-exporter image already exists"
+      fi
+
+      # Docker image details
+      echo "Docker image details"
+      docker images | grep "gl-exporter"
 
       chmod +x ./generate-gl-migration-archive.sh ./config.sh
       [[ -x "./generate-gl-migration-archive.sh" ]] || { echo "[ERROR] generate-gl-migration-archive.sh not executable"; exit 1; }
@@ -259,11 +475,11 @@ generate-migration-archives:
         echo "[ERROR] Migration archive generation failed"; cat generate-gl-migration-archive.out; exit 1;
       }
 
-      printf ' \n'
+      printf '\n'
       echo "Output of generate-gl-migration-archive.sh"
       echo "-----------------------------------------"
       cat generate-gl-migration-archive.out
-      printf ' \n'
+      printf '\n'
 
       ARCHIVE_EXPORT="$(grep -E '^export[[:space:]]+ARCHIVE_LIST=' generate-gl-migration-archive.out || true)"
       [[ -n "$ARCHIVE_EXPORT" ]] || { echo "[ERROR] ARCHIVE_LIST export line not found"; exit 1; }
@@ -286,7 +502,10 @@ generate-migration-archives:
 # ------------------ 4) Upload Migration Archives ------------------
 upload-migration-archives:
   stage: upload-migration-archives
-  tags: ["GLMigration"]
+  tags: $[[ inputs.RUNNER_LABEL ]]
+  needs:
+    - job: generate-migration-archives
+      artifacts: true
   script:
     - |
       echo "=============================="
@@ -300,12 +519,11 @@ upload-migration-archives:
       export INVENTORY_FILE="${INVENTORY_FILE:-}"
       export GH_PAT="${GH_PAT:-}"
       export GH_TOKEN="${GH_TOKEN:-}"
-      export GITHUB_TYPE="$GITHUB_TYPE"
-
-      # DR endpoints + storage (used by upload script when GitHubDR)
-      export GH_SERVER_URL="${GH_SERVER_URL:-}"
-      export GH_API_URL="${GH_API_URL:-}"
+      export GITHUB_TYPE="${GITHUB_TYPE:-}"
+      export GH_HOST="${GH_HOST:-}"
       export STORAGE_TYPE="${STORAGE_TYPE:-}"
+
+      # If storage type is selected as Azue or AWS, set required env
       export AZ_CONTAINER="${AZ_CONTAINER:-}"
       export AZURE_STORAGE_CONNECTION_STRING="${AZURE_STORAGE_CONNECTION_STRING:-}"
       export AWS_BUCKET_NAME="${AWS_BUCKET_NAME:-}"
@@ -321,17 +539,17 @@ upload-migration-archives:
       echo "Rewritten ARCHIVE_LIST = $ARCHIVE_LIST"
       test -f "$ARCHIVE_LIST" || { echo "[ERROR] Archive list not found: $ARCHIVE_LIST"; exit 1; }
 
-      printf ' \n'
+      printf '\n'
       echo "[INFO] Uploading migration archives..."
       ./upload-gl-migration-archive.sh > upload-gl-migration-archive.out 2>&1 || {
         echo "[ERROR] Migration archive upload failed"; cat upload-gl-migration-archive.out; exit 1;
       }
 
-      printf ' \n'
+      printf '\n'
       echo "Output of upload-gl-migration-archive.sh"
       echo "---------------------------------------"
       cat upload-gl-migration-archive.out
-      printf ' \n'
+      printf '\n'
 
       UPLOAD_EXPORT="$(grep -E '^export[[:space:]]+UPLOADED_ARCHIVES=' upload-gl-migration-archive.out || true)"
       [[ -n "$UPLOAD_EXPORT" ]] || { echo "[ERROR] UPLOADED_ARCHIVES export line not found"; exit 1; }
@@ -353,7 +571,10 @@ upload-migration-archives:
 # ------------------ 5) Start Repository Migration ------------------
 start-repository-migration:
   stage: start-repository-migration
-  tags: ["GLMigration"]
+  tags: $[[ inputs.RUNNER_LABEL ]]
+  needs:
+    - job: upload-migration-archives
+      artifacts: true
   script:
     - |
       echo "====================="
@@ -367,12 +588,11 @@ start-repository-migration:
       export INVENTORY_FILE="${INVENTORY_FILE:-}"
       export GH_PAT="${GH_PAT:-}"
       export GH_TOKEN="${GH_TOKEN:-}"
-      export GITHUB_TOKEN="${GITHUB_TOKEN:-}"
-      export GITHUB_TYPE="$GITHUB_TYPE"
-
-      export GH_SERVER_URL="${GH_SERVER_URL:-}"
-      export GH_API_URL="${GH_API_URL:-}"
+      export GITHUB_TYPE="${GITHUB_TYPE:-}"
+      export GH_HOST="${GH_HOST:-}"
       export STORAGE_TYPE="${STORAGE_TYPE:-}"
+
+      # If storage type is selected as Azue or AWS, set required env
       export AZ_CONTAINER="${AZ_CONTAINER:-}"
       export AZURE_STORAGE_CONNECTION_STRING="${AZURE_STORAGE_CONNECTION_STRING:-}"
       export AWS_BUCKET_NAME="${AWS_BUCKET_NAME:-}"
@@ -393,11 +613,11 @@ start-repository-migration:
         echo "[ERROR] Migration initiation failed"; cat start-gl2gh-repo-migration.out; exit 1;
       }
 
-      printf ' \n'
+      printf '\n'
       echo "Output of start-gl2gh-repo-migration.sh"
       echo "--------------------------------------"
       cat start-gl2gh-repo-migration.out
-      printf ' \n'
+      printf '\n'
 
   artifacts:
     paths:
@@ -409,7 +629,16 @@ start-repository-migration:
 # ------------------ 6) Display Final Summary ------------------
 display-final-summary:
   stage: display-final-summary
-  tags: ["GLMigration"]
+  tags: $[[ inputs.RUNNER_LABEL ]]
+  needs:
+    - job: pre-migration-readiness-check
+      artifacts: true
+    - job: generate-migration-archives
+      artifacts: true
+    - job: upload-migration-archives
+      artifacts: true
+    - job: start-repository-migration
+      artifacts: true
   script:
     - |
 
@@ -448,7 +677,7 @@ display-final-summary:
       start_started=$(get_last_num_for_key "$START_OUT" "started")
       start_fail=$(get_last_num_for_key "$START_OUT" "Failed")
 
-      printf ' \n'
+      printf '\n'
       echo "FINAL SUMMARY"
       echo "-------------"
       printf "Readiness check            : See gl-migration-readiness-check.out\n"
@@ -458,52 +687,57 @@ display-final-summary:
 
       total_fail=$(( gen_fail + up_fail + start_fail ))
 
-      printf ' \n'
+      printf '\n'
       echo "FAILURES"
       echo "--------"
 
       if [ "$total_fail" -gt 0 ]; then
-        printf "Partial failures detected. Total failed = %s\n" "$total_fail"
+        printf "Failures detected. Total failed = %s\n" "$total_fail"
         printf "Failures in generating migration archives = %s\n" "$gen_fail"
         printf "Failures in uploading migration archives = %s\n" "$up_fail"
         printf "Failures in repository migration = %s\n" "$start_fail"
         printf "Check logs/*.log and output_files/*failures*.csv\n"
+      fi
 
-      elif [ "$start_started" -eq 0 ]; then
+      if [ "$start_started" -eq 0 ]; then
         echo "--------------------------No migration was started.--------------------------"
         printf "Start repository migrations: total=%s, started=%s, failed=%s\n" "$start_total" "$start_started" "$start_fail"
-        printf ' \n'
+        printf '\n'
         echo "Listing failures if any.."
         printf "Failures in generating migration archives = %s\n" "$gen_fail"
         printf "Failures in uploading migration archives = %s\n" "$up_fail"
         printf "Failures in repository migration = %s\n" "$start_fail"
         printf "Check logs/*.log and output_files/*failures*.csv\n"
-      else
-        echo "No failures detected in pipeline stages."
+        echo "No migrations started"
+        exit 1
       fi
-      
-      printf ' \n'
+
+      if [ "$start_started" -gt 0 ]; then
+        echo "Total Number of Migrations Started: $start_started"
+      fi
+
+      printf '\n'
       echo "--------------------------------------------------------------------------------------"
       echo "Pipeline execution completed. Review the summary and artifacts for details."
       echo "Migration IDs for initiated migrations are available in start-gl2gh-repo-migration.out"
       echo "--------------------------------------------------------------------------------------"
 
-      printf ' \n'
+      printf '\n'
       echo "============================================================"
       echo "# To Monitor status of migration for GitHub Enterprise Cloud"
       echo "============================================================"
-      echo "Monitor migration progress manually using:"
-      echo "gh migration-monitor --organization $GH_ORG --github-token <GH_PAT>"
+      echo "Monitor migration progress manually using"
+      echo "gh migration-monitor --organization <GH_ORG> --github-token <GH_PAT>"
       echo "OR"
       echo "gh ado2gh wait-for-migration --migration-id <migration-id>"
 
-      printf ' \n'
+      printf '\n'
       echo "================================================================================"
       echo "# To Monitor status of migration for GitHub Enterprise Cloud with Data Residency"
       echo "================================================================================"
       echo "Monitor migration progress manually using:"
-      echo "gh ado2gh wait-for-migration --migration-id <migration-id> --target-api-url $GH_API_URL"
-      printf ' \n'
+      echo "gh ado2gh wait-for-migration --migration-id <migration-id> --target-api-url https://api.SUBDOMAIN.ghe.com"
+      printf '\n'
 
       } | tee "$SUMMARY_FILE"
 
@@ -512,7 +746,7 @@ display-final-summary:
       - gl-migration-readiness-check.out
       - generate-gl-migration-archive.out
       - upload-gl-migration-archive.out
-      - start-gl2gh-repo-migration.out      
+      - start-gl2gh-repo-migration.out
       - final-migration-summary.txt
       - output_files/
       - logs/
